@@ -52,6 +52,17 @@ export function moonAltitude(ms, lat, lon) {
   return altitude(siderealTime(d, lw) - c.ra, rad * lat, c.dec) / rad;
 }
 
+// Galactic centre (Sgr A*), J2000. Precession since 2000 shifts it < 0.4°,
+// irrelevant for "is the core above 10°".
+const GC_RA = rad * 266.405;
+const GC_DEC = rad * -29.008;
+
+/** Altitude in degrees of the Milky Way core (galactic centre) at instant `ms`. */
+export function coreAltitude(ms, lat, lon) {
+  const d = toDays(ms);
+  return altitude(siderealTime(d, rad * -lon) - GC_RA, rad * lat, GC_DEC) / rad;
+}
+
 /** Moon illuminated fraction (0..1) and phase (0 new → 0.5 full → 1 new). */
 export function moonIllumination(ms) {
   const d = toDays(ms);
@@ -121,5 +132,16 @@ export function describeNight(noonMs, lat, lon) {
   const mid = night ? (night.start + night.end) / 2 : noonMs + DAY_MS / 2;
   const illum = moonIllumination(mid);
 
-  return { night, dark, moonUp, moon: { ...illum, ...moonPhaseInfo(illum.phase) } };
+  // Milky Way core: when it's at least 10° up during astronomical darkness.
+  let core = null;
+  if (dark) {
+    const run = longest(findRuns(dark.start, dark.end, (t) => coreAltitude(t, lat, lon) >= 10));
+    if (run) {
+      let maxAlt = -90;
+      for (let t = run.start; t <= run.end; t += STEP_MS) maxAlt = Math.max(maxAlt, coreAltitude(t, lat, lon));
+      core = { ...run, maxAlt };
+    }
+  }
+
+  return { night, dark, moonUp, core, moon: { ...illum, ...moonPhaseInfo(illum.phase) } };
 }

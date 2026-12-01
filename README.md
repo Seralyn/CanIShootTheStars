@@ -11,6 +11,13 @@ then a night-by-night forecast you can tap into for an hour-by-hour breakdown.
 - **Hourly breakdown** per night: total cloud + low / mid / high layers, moon altitude,
   humidity & dew-point spread (💧 dew warning), wind & gusts
 - **Moon** phase, illumination and when it's up during the night
+- **Best shooting window** per night: the longest stretch that is clear (≤ 30% cloud), astronomically
+  dark and moon-free (trimmed to exact moonrise/set)
+- **Forecast confidence**: ECMWF, GFS, ICON and Météo-France compared per night and per hour;
+  the spread is shown as a band on every cloud bar
+- **Seeing (estimate)** from jet-stream speed at 250 hPa, and **transparency** from aerosol
+  optical depth and Saharan dust (CAMS, ~5 days ahead)
+- **Milky Way core**: when the galactic centre is ≥ 10° up during darkness
 - **Light pollution**: Bortle class combined from DarkSkySites (current monthly SQM) and David
   Lorenz's Light Pollution Atlas, with an overhead-brightness ruler comparing both, a horizon
   "dome" showing which directions have light domes, a simulated sky disc, and a per-location
@@ -27,7 +34,9 @@ Netlify Function; without it the site falls back to the atlas alone.
 
 | What | Source |
 |---|---|
-| Weather (cloud layers, humidity, wind) | [Open-Meteo](https://open-meteo.com/) forecast API (CC BY 4.0) |
+| Weather (cloud layers, humidity, wind, jet stream) | [Open-Meteo](https://open-meteo.com/) forecast API (CC BY 4.0) |
+| Model comparison | Open-Meteo: ECMWF IFS, GFS, ICON, Météo-France |
+| Aerosols & dust | Open-Meteo air-quality API (CAMS) |
 | Place search | Open-Meteo geocoding API |
 | IP location | ipapi.co, falling back to get.geojs.io, then Barcelona |
 | GPS → place name | BigDataCloud client reverse geocoding |

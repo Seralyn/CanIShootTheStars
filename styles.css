@@ -254,8 +254,16 @@ button.stat { border: 0; text-align: left; cursor: pointer; font: inherit; color
 .day-date { font-size: 0.8rem; color: var(--text-2); margin-top: -6px; }
 .day-pct { font-size: 2rem; font-weight: 800; font-variant-numeric: tabular-nums; line-height: 1; }
 .day-pct small { font-size: 0.5em; color: var(--text-2); font-weight: 600; }
-.meter { display: block; height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
-.meter > span { display: block; height: 100%; background: var(--status-c); border-radius: 0 3px 3px 0; }
+.meter { position: relative; display: block; height: 6px; border-radius: 3px; background: var(--track); overflow: hidden; }
+.meter .m-fill { position: relative; display: block; height: 100%; background: var(--status-c); border-radius: 0 3px 3px 0; }
+/* model range: a lighter band behind the fill showing where the models land */
+.meter .m-range { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--text) 32%, transparent); border-radius: 3px; }
+.meter .m-range + .m-fill { opacity: 0.95; }
+.day-conf, .conf { font-size: 0.75rem; display: inline-flex; align-items: center; gap: 5px; color: var(--text-2); }
+.conf { color: inherit; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--status-c); flex: none; display: inline-block; }
+.day-best { font-size: 0.78rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.day-best.none { font-weight: 400; color: var(--text-3); }
 .day-moon, .day-dark { font-size: 0.8rem; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .day-flags { min-height: 1.2em; display: flex; gap: 4px; align-items: center; font-size: 0.9rem; }
 .partial { font-size: 0.7rem; color: var(--text-3); border: 1px dashed var(--text-3); border-radius: 6px; padding: 0 5px; }
@@ -272,12 +280,19 @@ button.stat { border: 0; text-align: left; cursor: pointer; font: inherit; color
 .sw { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
 .sw.low { background: var(--low); } .sw.mid { background: var(--mid); } .sw.high { background: var(--high); }
 .sw.darkband { background: var(--dark-band); border: 1px solid var(--accent); }
-.detail-summary { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 14px 0; font-size: 0.85rem; }
+.sw.modelband { background: color-mix(in srgb, var(--cloud) 35%, var(--track)); }
+.sw.bestband { background: transparent; border: 2px solid var(--good); }
+.detail-summary { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; margin: 14px 0 18px; font-size: 0.85rem; }
+.facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; margin: 0; width: 100%; }
+.fact { background: var(--surface-2); border-radius: 10px; padding: 10px 12px; border-left: 3px solid var(--status-c, var(--border)); }
+.fact dt { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-2); margin-bottom: 3px; }
+.fact dd { margin: 0; font-weight: 600; }
+.fact dd small { display: block; font-weight: 400; color: var(--text-2); font-size: 0.75rem; margin-top: 2px; }
 .detail-summary:empty { display: none; }
 
 .hours-head, .hour {
   display: grid; align-items: center; gap: 12px;
-  grid-template-columns: 4.2rem minmax(120px, 1.2fr) minmax(150px, 1.3fr) 4.5rem 5rem 5rem;
+  grid-template-columns: 4.2rem minmax(120px, 1.2fr) minmax(140px, 1.2fr) 4.2rem 4.6rem 4.6rem 7.5rem;
 }
 .hours-head {
   font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-3);
@@ -294,9 +309,17 @@ button.stat { border: 0; text-align: left; cursor: pointer; font: inherit; color
 .h-total { display: flex; flex-direction: column; gap: 4px; }
 .h-pct { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; }
 .h-pct .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--status-c); flex: none; }
-.bar { display: block; height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; flex: 1; }
+.bar { position: relative; display: block; height: 8px; border-radius: 4px; background: var(--track); overflow: hidden; flex: 1; }
 .bar > span { display: block; height: 100%; border-radius: 0 4px 4px 0; }
-.bar.total > span { background: var(--cloud); }
+.bar.total { height: 10px; }
+.bar.total .b-fill { position: relative; background: var(--cloud); }
+.bar.total .b-range { position: absolute; top: 0; bottom: 0; border-radius: 4px; background: color-mix(in srgb, var(--cloud) 35%, var(--track)); }
+.h-models { font-size: 0.68rem !important; color: var(--text-3); }
+.hour.best { box-shadow: 3px 0 0 var(--good) inset; }
+.hour.best .h-time small { color: var(--good); font-weight: 700; }
+.h-sky { display: flex; flex-direction: column; gap: 3px; font-size: 0.78rem; }
+.h-sky > span[data-status] { display: inline-flex; align-items: center; gap: 5px; }
+.h-sky small { display: inline !important; margin-left: 2px; }
 .bar.low > span { background: var(--low); }
 .bar.mid > span { background: var(--mid); }
 .bar.high > span { background: var(--high); }
@@ -326,7 +349,7 @@ button.stat { border: 0; text-align: left; cursor: pointer; font: inherit; color
   .hours-head { display: none; }
   .hour {
     grid-template-columns: 3.2rem repeat(6, minmax(0, 1fr));
-    grid-template-areas: "time total total total layers layers layers" "time moon moon dew dew wind wind";
+    grid-template-areas: "time total total total layers layers layers" "time moon moon dew dew wind wind" "time sky sky sky sky sky sky";
     row-gap: 6px; column-gap: 10px;
   }
   .h-time { grid-area: time; }
@@ -335,6 +358,8 @@ button.stat { border: 0; text-align: left; cursor: pointer; font: inherit; color
   .h-moon { grid-area: moon; font-size: 0.8rem; }
   .h-dew { grid-area: dew; font-size: 0.8rem; }
   .h-wind { grid-area: wind; font-size: 0.8rem; justify-self: end; text-align: right; }
+  .h-sky { grid-area: sky; flex-direction: row; gap: 14px; }
+  .facts { grid-template-columns: 1fr; }
   .search-wrap { flex-basis: 100%; }
   .locate button { flex: 1; }
   .hour small { display: inline; margin-left: 4px; }

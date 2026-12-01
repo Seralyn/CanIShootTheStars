@@ -115,6 +115,7 @@ async function fetchForecast({ lat, lon }) {
   const hourly = [
     "cloud_cover", "cloud_cover_low", "cloud_cover_mid", "cloud_cover_high",
     "temperature_2m", "dew_point_2m", "relative_humidity_2m", "wind_speed_10m", "wind_gusts_10m",
+    "wind_speed_250hPa",
   ].join(",");
   const url =
     `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
@@ -124,20 +125,139 @@ async function fetchForecast({ lat, lon }) {
   return getJSON(url, 12000);
 }
 
-function buildHours(data) {
+// Independent weather models, to show how much the forecast can be trusted.
+const MODELS = [
+  { id: "ecmwf_ifs025", name: "ECMWF" },
+  { id: "gfs_seamless", name: "GFS" },
+  { id: "icon_seamless", name: "ICON" },
+  { id: "meteofrance_seamless", name: "Météo-France" },
+];
+
+function fetchModels({ lat, lon }) {
+  return getJSON(
+    `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=cloud_cover` +
+    `&models=${MODELS.map((m) => m.id).join(",")}&timezone=auto&timeformat=unixtime` +
+    `&past_days=1&forecast_days=${FORECAST_DAYS}`, 15000);
+}
+
+// Aerosols & desert dust (CAMS), ~5 days ahead: sky transparency.
+function fetchAir({ lat, lon }) {
+  return getJSON(
+    `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${lat}&longitude=${lon}` +
+    `&hourly=aerosol_optical_depth,dust&timezone=auto&timeformat=unixtime&past_days=1&forecast_days=7`, 15000);
+}
+
+/** Index an Open-Meteo hourly block by epoch-ms timestamp. */
+function byTime(block, fields) {
+  const map = new Map();
+  if (!block?.hourly?.time) return map;
+  block.hourly.time.forEach((t, i) => {
+    const row = {};
+    for (const [key, field] of Object.entries(fields)) row[key] = block.hourly[field]?.[i] ?? null;
+    map.set(t * 1000, row);
+  });
+  return map;
+}
+
+function buildHours(data, models = null, air = null) {
   const h = data.hourly;
-  return h.time.map((t, i) => ({
-    t: t * 1000,
-    cloud: h.cloud_cover[i],
-    low: h.cloud_cover_low[i],
-    mid: h.cloud_cover_mid[i],
-    high: h.cloud_cover_high[i],
-    temp: h.temperature_2m[i],
-    dew: h.dew_point_2m[i],
-    rh: h.relative_humidity_2m[i],
-    wind: h.wind_speed_10m[i],
-    gust: h.wind_gusts_10m[i],
-  }));
+  const modelMap = byTime(models, Object.fromEntries(MODELS.map((m) => [m.name, `cloud_cover_${m.id}`])));
+  const airMap = byTime(air, { aod: "aerosol_optical_depth", dust: "dust" });
+  return h.time.map((t, i) => {
+    const ms = t * 1000;
+    const m = modelMap.get(ms) || {};
+    const vals = Object.values(m).filter((v) => v != null);
+    const a = airMap.get(ms) || {};
+    return {
+      t: ms,
+      cloud: h.cloud_cover[i],
+      low: h.cloud_cover_low[i],
+      mid: h.cloud_cover_mid[i],
+      high: h.cloud_cover_high[i],
+      temp: h.temperature_2m[i],
+      dew: h.dew_point_2m[i],
+      rh: h.relative_humidity_2m[i],
+      wind: h.wind_speed_10m[i],
+      gust: h.wind_gusts_10m[i],
+      jet: h.wind_speed_250hPa?.[i] ?? null,
+      models: m,
+      modelMin: vals.length >= 2 ? Math.min(...vals) : null,
+      modelMax: vals.length >= 2 ? Math.max(...vals) : null,
+      aod: a.aod ?? null,
+      dust: a.dust ?? null,
+    };
+  });
+}
+
+/* ---------- night-level judgements ---------- */
+
+const CLEAR_MAX = 30;        // % cloud that still counts as "clear enough" for an hour
+const DIM_MOON = 0.25;       // moon fraction that barely matters
+
+/** How far apart the models are on this night's average. */
+function confidence(modelAvgs) {
+  const vals = Object.values(modelAvgs);
+  if (vals.length < 2) return null;
+  const lo = Math.min(...vals), hi = Math.max(...vals), spread = hi - lo;
+  if (spread <= 20) return { key: "good", label: "Models agree", lo, hi, spread };
+  if (spread <= 40) return { key: "warning", label: "Models differ", lo, hi, spread };
+  return { key: "critical", label: "Models split", lo, hi, spread };
+}
+
+/** Seeing estimate from the jet stream (250 hPa wind): fast jets mean turbulence. */
+function seeing(jetMax) {
+  if (jetMax == null) return null;
+  if (jetMax < 90) return { key: "good", label: "Good", jet: jetMax };
+  if (jetMax < 150) return { key: "warning", label: "Average", jet: jetMax };
+  return { key: "critical", label: "Poor", jet: jetMax };
+}
+
+/** Transparency from aerosol optical depth (550 nm) and desert dust. */
+function transparency(aod, dustMax) {
+  if (aod == null) return null;
+  const dusty = dustMax != null && dustMax >= 50;
+  let t;
+  if (aod <= 0.1) t = { key: "good", label: "Excellent" };
+  else if (aod <= 0.2) t = { key: "good", label: "Good" };
+  else if (aod <= 0.35) t = { key: "warning", label: "Hazy" };
+  else t = { key: "critical", label: "Poor" };
+  if (dusty && t.key === "good") t = { key: "warning", label: "Dusty" };
+  return { ...t, aod, dustMax, dusty };
+}
+
+/**
+ * Longest run of hours inside astronomical darkness that are clear and,
+ * if `needDarkMoon`, have the moon down or dim.
+ */
+function bestWindow(n, rows, needDarkMoon) {
+  if (!n.dark) return null;
+  const { lat, lon } = state.place;
+  const dimMoon = n.moon.fraction <= DIM_MOON;
+  const ok = (h) => h.t >= n.dark.start - HOUR / 2 && h.t <= n.dark.end + HOUR / 2 &&
+    h.cloud != null && h.cloud <= CLEAR_MAX &&
+    (!needDarkMoon || dimMoon || moonAltitude(h.t, lat, lon) <= 0);
+  let best = null, run = [];
+  const flush = () => {
+    if (!run.length) return;
+    let start = Math.max(run[0].t - HOUR / 2, n.dark.start);
+    let end = Math.min(run.at(-1).t + HOUR / 2, n.dark.end);
+    // Hourly samples are coarse: trim to the exact moonrise/moonset.
+    if (needDarkMoon && !dimMoon) {
+      for (const m of n.moonUp) {
+        if (m.start >= end || m.end <= start) continue;
+        if (m.start > start) end = Math.min(end, m.start);
+        else start = Math.max(start, m.end);
+      }
+    }
+    if (end - start >= HOUR && (!best || end - start > best.end - best.start)) best = { start, end };
+    run = [];
+  };
+  for (const h of rows) {
+    if (ok(h) && (!run.length || h.t - run.at(-1).t === HOUR)) run.push(h);
+    else { flush(); if (ok(h)) run.push(h); }
+  }
+  flush();
+  return best;
 }
 
 function buildNights(data, hours) {
@@ -157,6 +277,17 @@ function buildNights(data, hours) {
         : [];
       const expected = win ? Math.max(1, Math.round((win.end - win.start) / HOUR) + 1) : 0;
       const dewRisk = inWin.some((h) => h.temp - h.dew < 2 || h.rh >= 92);
+      const modelAvgs = {};
+      for (const m of MODELS) {
+        const v = inWin.map((h) => h.models[m.name]).filter((x) => x != null);
+        if (v.length >= Math.max(1, inWin.length * 0.6)) modelAvgs[m.name] = avg(v);
+      }
+      const aodVals = inWin.map((h) => h.aod).filter((x) => x != null);
+      const dustVals = inWin.map((h) => h.dust).filter((x) => x != null);
+      const jetVals = inWin.map((h) => h.jet).filter((x) => x != null);
+      const nightHours = n.night ? hours.filter((h) => h.t >= n.night.start - HOUR && h.t <= n.night.end + HOUR) : [];
+      const moonFree = bestWindow(n, nightHours, true);
+      const moonlit = moonFree ? null : bestWindow(n, nightHours, false);
       const moonUpDarkMs = n.dark
         ? n.moonUp.reduce((s, r) => s + Math.max(0, Math.min(r.end, n.dark.end) - Math.max(r.start, n.dark.start)), 0)
         : 0;
@@ -173,6 +304,11 @@ function buildNights(data, hours) {
         dewRisk,
         maxWind: inWin.length ? Math.max(...inWin.map((h) => h.gust ?? h.wind)) : null,
         moonDarkShare: n.dark ? moonUpDarkMs / (n.dark.end - n.dark.start) : 0,
+        modelAvgs,
+        conf: confidence(modelAvgs),
+        seeing: seeing(jetVals.length ? Math.max(...jetVals) : null),
+        transp: transparency(aodVals.length >= inWin.length * 0.6 ? avg(aodVals) : null, dustVals.length ? Math.max(...dustVals) : null),
+        best: moonFree ? { ...moonFree, moonFree: true } : moonlit ? { ...moonlit, moonFree: false } : null,
       };
     })
     // Drop nights that are already over (past_days=1 lets us keep a night in progress).
@@ -208,7 +344,7 @@ function renderHero() {
   tonight.innerHTML = `
     <div class="stat"><span class="stat-k">${label}</span>
       <span class="stat-v"><span class="chip" data-status="${tv.key}"><span aria-hidden="true">${tv.icon}</span> ${t.avg == null ? "—" : Math.round(t.avg) + "%"}</span></span>
-      <span class="stat-s">avg cloud during ${t.windowKind === "dark" ? "astro darkness" : "night"}</span></div>
+      <span class="stat-s">⏱ ${esc(bestText(t, true))}${t.conf ? ` · <span class="conf" data-status="${t.conf.key}">${esc(t.conf.label.toLowerCase())}</span>` : ""}</span></div>
     <div class="stat"><span class="stat-k">Astro dark</span>
       <span class="stat-v">${t.dark ? range(t.dark) : "none"}</span>
       <span class="stat-s">sunset ${t.night ? fmtTime(t.night.start) : "—"} · sunrise ${t.night ? fmtTime(t.night.end) : "—"}</span></div>
@@ -217,6 +353,26 @@ function renderHero() {
       <span class="stat-s">${moonUpText(t)}</span></div>
     <button type="button" class="stat stat-bortle" id="bortle-slot" aria-haspopup="dialog" aria-controls="bortle-panel"></button>`;
   renderBortle();
+}
+
+function bestText(n, short = false) {
+  if (!n.dark) return short ? "no astro dark" : "No astronomical darkness tonight";
+  if (!n.best) return short ? "no clear dark window" : "No clear stretch during darkness";
+  const r = `${fmtTime(n.best.start)}–${fmtTime(n.best.end)}`;
+  if (short) return n.best.moonFree ? `best ${r}` : `clear ${r} (moon up)`;
+  return n.best.moonFree
+    ? `${r}: clear, dark${n.moon.fraction > DIM_MOON ? ", moon down" : ""}`
+    : `${r}: clear and dark, but the moon is up`;
+}
+
+function confText(c) {
+  return c ? `${c.label} (${Math.round(c.lo)}–${Math.round(c.hi)}%)` : "";
+}
+
+function coreText(n) {
+  if (!n.dark) return "No astronomical darkness";
+  if (!n.core) return "Below 10° during darkness";
+  return `${fmtTime(n.core.start)}–${fmtTime(n.core.end)}, up to ${Math.round(n.core.maxAlt)}°`;
 }
 
 function moonUpText(n) {
@@ -238,6 +394,9 @@ function renderDays() {
         n.dewRisk ? `<span title="High dew risk — bring a dew heater">💧</span>` : "",
         n.maxWind >= 30 ? `<span title="Gusty: up to ${Math.round(n.maxWind)} km/h">💨</span>` : "",
         n.moon.fraction > 0.5 && n.moonDarkShare > 0.5 ? `<span title="Bright moon up for most of the dark hours">🌝</span>` : "",
+        n.transp && n.transp.key !== "good" ? `<span title="Transparency: ${n.transp.label.toLowerCase()} (aerosol depth ${n.transp.aod.toFixed(2)}${n.transp.dusty ? ", Saharan dust" : ""})">🌫️</span>` : "",
+        n.seeing?.key === "critical" ? `<span title="Poor seeing likely: jet stream up to ${Math.round(n.seeing.jet)} km/h">🌀</span>` : "",
+        n.core ? `<span title="Milky Way core up ${coreText(n)}">🌌</span>` : "",
       ].join("");
       return `
       <li>
@@ -245,7 +404,9 @@ function renderDays() {
           <span class="day-name">${weekday}</span>
           <span class="day-date">${date}</span>
           <span class="day-pct">${pct}</span>
-          <span class="meter" aria-hidden="true"><span style="width:${n.avg ?? 0}%"></span></span>
+          <span class="meter" aria-hidden="true">${n.conf ? `<span class="m-range" style="left:${n.conf.lo}%;width:${Math.max(2, n.conf.hi - n.conf.lo)}%"></span>` : ""}<span class="m-fill" style="width:${n.avg ?? 0}%"></span></span>
+          ${n.conf ? `<span class="day-conf" data-status="${n.conf.key}" title="${esc(Object.entries(n.modelAvgs).map(([k, v]) => `${k} ${Math.round(v)}%`).join(" · "))}"><span class="dot" aria-hidden="true"></span>${esc(n.conf.label)}</span>` : ""}
+          <span class="day-best${n.best ? "" : " none"}">⏱ ${esc(bestText(n, true))}</span>
           <span class="day-moon" title="${n.moon.name}, ${Math.round(n.moon.fraction * 100)}% lit">${n.moon.icon} ${Math.round(n.moon.fraction * 100)}%</span>
           <span class="day-dark">${n.dark ? range(n.dark) : n.night ? "no astro dark" : "no night"}</span>
           <span class="day-flags">${flags}${n.partial ? `<span class="partial" title="Forecast doesn't cover the whole night yet">partial</span>` : ""}</span>
@@ -270,12 +431,24 @@ function renderDetail() {
     : "The sun doesn’t set on this day.";
 
   const v = verdict(n.avg);
+  const fact = (icon, label, value, note = "", status = "") =>
+    `<div class="fact"${status ? ` data-status="${status}"` : ""}><dt><span aria-hidden="true">${icon}</span> ${label}</dt><dd>${value}${note ? `<small>${note}</small>` : ""}</dd></div>`;
   $("#detail-summary").innerHTML = n.avg == null ? "" : `
     <span class="chip" data-status="${v.key}"><span aria-hidden="true">${v.icon}</span> ${Math.round(n.avg)}% avg · ${esc(v.label)}</span>
-    <span class="muted">Layers: low ${Math.round(n.avgLow)}% · mid ${Math.round(n.avgMid)}% · high ${Math.round(n.avgHigh)}%</span>
-    <span class="muted">${n.moon.icon} ${n.moon.name}, ${Math.round(n.moon.fraction * 100)}% lit — ${moonUpText(n)}</span>`;
+    <dl class="facts">
+      ${fact("⏱", "Best window", esc(bestText(n)), n.best || !n.dark ? "" : `needs ≥ 1 h under ${CLEAR_MAX}% cloud`, n.best ? (n.best.moonFree ? "good" : "warning") : "critical")}
+      ${fact("🎲", "Forecast confidence", n.conf ? esc(confText(n.conf)) : "Only one model available",
+        n.conf ? Object.entries(n.modelAvgs).map(([k, val]) => `${esc(k)} ${Math.round(val)}%`).join(" · ") : "", n.conf?.key)}
+      ${fact("👁", "Seeing (est.)", n.seeing ? n.seeing.label : "—", n.seeing ? `jet stream up to ${Math.round(n.seeing.jet)} km/h` : "", n.seeing?.key)}
+      ${fact("🌫️", "Transparency", n.transp ? n.transp.label : state.air ? "No data yet" : "Unavailable",
+        n.transp ? `aerosol depth ${n.transp.aod.toFixed(2)}${n.transp.dusty ? ` · Saharan dust up to ${Math.round(n.transp.dustMax)} µg/m³` : ""}`
+          : state.air ? "dust & haze forecast covers ~5 days" : "air-quality service didn’t respond", n.transp?.key)}
+      ${fact("🌌", "Milky Way core", esc(coreText(n)), n.core ? "≥ 10° above the horizon in darkness" : "")}
+      ${fact(n.moon.icon, "Moon", `${esc(n.moon.name)}, ${Math.round(n.moon.fraction * 100)}% lit`, esc(moonUpText(n)))}
+      ${fact("☁", "Cloud layers", `low ${Math.round(n.avgLow)}% · mid ${Math.round(n.avgMid)}% · high ${Math.round(n.avgHigh)}%`)}
+    </dl>`;
 
-  const hours = buildHours(state.data);
+  const hours = state.hours;
   // Show from the hour before sunset to the hour after sunrise.
   const from = n.night ? n.night.start - HOUR : n.noon;
   const to = n.night ? n.night.end + HOUR : n.noon + 24 * HOUR;
@@ -291,7 +464,7 @@ function renderDetail() {
 
   $("#hours").innerHTML = `
     <div class="hours-head" aria-hidden="true">
-      <span>Time</span><span>Total cloud</span><span>Layers</span><span>Moon</span><span>Dew</span><span>Wind</span>
+      <span>Time</span><span>Total cloud</span><span>Layers</span><span>Moon</span><span>Dew</span><span>Wind</span><span>Seeing · transp.</span>
     </div>
     <ol class="hours-list">
     ${rows
@@ -302,16 +475,24 @@ function renderDetail() {
         const malt = moonAltitude(h.t, lat, lon);
         const spread = h.temp - h.dew;
         const dewWarn = spread < 2 || h.rh >= 92;
-        const tip = `${fmtTime(h.t)} — total ${h.cloud}% (low ${h.low}%, mid ${h.mid}%, high ${h.high}%), ` +
+        const inBest = n.best && h.t >= n.best.start - HOUR / 2 && h.t < n.best.end;
+        const sv = seeing(h.jet);
+        const tv = h.aod != null ? transparency(h.aod, h.dust) : null;
+        const modelTip = h.modelMin != null ? `; models ${Object.entries(h.models).filter(([, x]) => x != null).map(([k, x]) => `${k} ${x}%`).join(", ")}` : "";
+        const tip = `${fmtTime(h.t)} — total ${h.cloud}% (low ${h.low}%, mid ${h.mid}%, high ${h.high}%)${modelTip}, ` +
           `${h.temp.toFixed(1)}°C, dew point ${h.dew.toFixed(1)}°C, RH ${h.rh}%, wind ${Math.round(h.wind)} km/h` +
           (h.gust != null ? `, gusts ${Math.round(h.gust)} km/h` : "") +
-          `, moon ${malt > 0 ? `up (${Math.round(malt)}°)` : "down"}`;
+          `, moon ${malt > 0 ? `up (${Math.round(malt)}°)` : "down"}` +
+          (h.jet != null ? `, jet stream ${Math.round(h.jet)} km/h` : "") +
+          (h.aod != null ? `, aerosol depth ${h.aod.toFixed(2)}` : "") +
+          (h.dust ? `, dust ${Math.round(h.dust)} µg/m³` : "");
         return `
-        <li class="hour" data-phase="${phase}" title="${esc(tip)}">
-          <span class="h-time">${fmtHour(h.t)}<small>${phase === "dark" ? "dark" : phase === "twilight" ? "twilight" : "sun up"}</small></span>
+        <li class="hour${inBest ? " best" : ""}" data-phase="${phase}" title="${esc(tip)}">
+          <span class="h-time">${fmtHour(h.t)}<small>${inBest ? "⏱ best" : phase === "dark" ? "dark" : phase === "twilight" ? "twilight" : "sun up"}</small></span>
           <span class="h-total">
             <span class="h-pct" data-status="${hv.key}"><span class="dot" aria-hidden="true"></span>${h.cloud}%</span>
-            ${bar(h.cloud, "total")}
+            <span class="bar total">${h.modelMin != null ? `<span class="b-range" style="left:${h.modelMin}%;width:${Math.max(1.5, h.modelMax - h.modelMin)}%"></span>` : ""}<span class="b-fill" style="width:${Math.max(0, Math.min(100, h.cloud))}%"></span></span>
+            ${h.modelMin != null ? `<small class="h-models">models ${h.modelMin}–${h.modelMax}%</small>` : ""}
           </span>
           <span class="h-layers">
             <span class="layer"><abbr title="Low cloud (below ~2 km)">L</abbr>${bar(h.low, "low")}<em>${h.low}</em></span>
@@ -321,6 +502,10 @@ function renderDetail() {
           <span class="h-moon">${malt > 0 ? `${n.moon.icon} ${Math.round(malt)}°` : `<span class="muted">down</span>`}</span>
           <span class="h-dew ${dewWarn ? "warn" : ""}">${dewWarn ? "💧 " : ""}${h.rh}%<small>Δ${spread.toFixed(1)}°</small></span>
           <span class="h-wind">${Math.round(h.wind)}<small>km/h${h.gust != null ? ` · g${Math.round(h.gust)}` : ""}</small></span>
+          <span class="h-sky">
+            ${sv ? `<span data-status="${sv.key}"><span class="dot" aria-hidden="true"></span>${sv.label}<small>jet ${Math.round(h.jet)}</small></span>` : ""}
+            ${tv ? `<span data-status="${tv.key}"><span class="dot" aria-hidden="true"></span>${tv.label}<small>AOD ${h.aod.toFixed(2)}</small></span>` : `<span class="muted small">no haze data</span>`}
+          </span>
         </li>`;
       })
       .join("")}
@@ -342,11 +527,17 @@ async function load() {
   document.body.classList.add("loading");
   $("#error").hidden = true;
   try {
-    const data = await fetchForecast(state.place);
+    const place = state.place;
+    const extras = Promise.allSettled([fetchModels(place), fetchAir(place)]);
+    const data = await fetchForecast(place);
+    const [models, air] = (await extras).map((r) => (r.status === "fulfilled" ? r.value : null));
     if (seq !== loadSeq) return; // a newer location was chosen meanwhile
     state.data = data;
+    state.models = models;
+    state.air = air;
     state.tz = data.timezone || "UTC";
-    state.nights = buildNights(data, buildHours(data));
+    state.hours = buildHours(data, models, air);
+    state.nights = buildNights(data, state.hours);
     state.selected = Math.min(state.selected, Math.max(0, state.nights.length - 1));
     render();
   } catch (err) {
