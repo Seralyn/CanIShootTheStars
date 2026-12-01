@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Can I Shoot the Stars?</title>
+  <meta name="description" content="Cloud cover now and for the coming nights, built for astrophotographers.">
+  <meta name="theme-color" content="#0b1020">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://api.open-meteo.com">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <div class="sky" aria-hidden="true"></div>
+
+  <header class="top">
+    <a class="brand" href="./">✦ Can I Shoot the Stars?</a>
+    <button id="btn-red" class="ghost" type="button" aria-pressed="false" title="Red night-vision mode">
+      <span aria-hidden="true">🔴</span> Night vision
+    </button>
+  </header>
+
+  <main>
+    <section id="hero" class="hero" data-status="none" aria-live="polite">
+      <p class="hero-place"><span id="hero-place">Finding you…</span> <span id="hero-source" class="muted"></span></p>
+      <p class="hero-number"><span id="hero-value">—</span><span class="pct">%</span></p>
+      <p class="hero-label">cloud cover right now</p>
+      <p id="hero-verdict" class="hero-verdict"></p>
+      <p id="hero-asof" class="muted small"></p>
+    </section>
+
+    <form class="locate" role="search" onsubmit="return false">
+      <div class="search-wrap">
+        <label for="search" class="sr-only">Search for a place</label>
+        <input id="search" type="search" placeholder="Search another place… (e.g. Montsec, La Palma)"
+               autocomplete="off" role="combobox" aria-controls="results" aria-expanded="false">
+        <ul id="results" class="results" role="listbox" hidden></ul>
+      </div>
+      <button id="btn-gps" class="ghost" type="button" title="Use precise device location">📍 GPS</button>
+      <button id="btn-ip" class="ghost" type="button" title="Back to your IP location">↺ My IP</button>
+    </form>
+
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <section id="tonight" class="tonight" hidden></section>
+
+    <section class="forecast" aria-labelledby="fc-title">
+      <h2 id="fc-title">Night-by-night forecast <span class="muted small">avg cloud during astronomical darkness</span></h2>
+      <ol id="days" class="days" role="tablist" aria-label="Nights"></ol>
+    </section>
+
+    <section id="detail" class="detail" hidden aria-live="polite">
+      <header class="detail-head">
+        <div>
+          <h2 id="detail-title"></h2>
+          <p id="detail-sub" class="muted small"></p>
+        </div>
+        <ul class="legend" aria-label="Legend">
+          <li><span class="sw low"></span>Low</li>
+          <li><span class="sw mid"></span>Mid</li>
+          <li><span class="sw high"></span>High cloud</li>
+          <li><span class="sw darkband"></span>Astro dark</li>
+        </ul>
+      </header>
+      <div id="detail-summary" class="detail-summary"></div>
+      <div id="hours" class="hours"></div>
+    </section>
+  </main>
+
+  <footer class="foot muted small">
+    <p id="updated"></p>
+    <p>Weather: <a href="https://open-meteo.com/">Open-Meteo</a> (CC BY 4.0). Location: ipapi.co / geojs.io. Sun &amp; moon computed locally.
+      Dew 💧 = temp within 2 °C of dew point or RH ≥ 92%.</p>
+  </footer>
+</body>
+</html>
