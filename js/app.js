@@ -239,10 +239,10 @@ function renderDays() {
           <span class="day-date">${date}</span>
           <span class="day-pct">${pct}</span>
           <span class="meter" aria-hidden="true"><span style="width:${n.avg ?? 0}%"></span></span>
-          <span class="chip" data-status="${v.key}"><span aria-hidden="true">${v.icon}</span> ${v.label.split(" — ")[0]}</span>
           <span class="day-moon" title="${n.moon.name}, ${Math.round(n.moon.fraction * 100)}% lit">${n.moon.icon} ${Math.round(n.moon.fraction * 100)}%</span>
           <span class="day-dark">${n.dark ? range(n.dark) : n.night ? "no astro dark" : "no night"}</span>
           <span class="day-flags">${flags}${n.partial ? `<span class="partial" title="Forecast doesn't cover the whole night yet">partial</span>` : ""}</span>
+          <span class="day-verdict"><span class="status-icon" aria-hidden="true">${v.icon}</span>${v.label.split(" — ")[0]}</span>
         </button>
       </li>`;
     })
