@@ -1,11 +1,12 @@
 import { describeNight, moonAltitude } from "./astro.js";
+import { atlasZone, BORTLE, BORTLE_COLORS, drawSkyDisc } from "./bortle.js";
 
 const HOUR = 3600 * 1000;
 const FORECAST_DAYS = 10;
 const REFRESH_MS = 15 * 60 * 1000;
 
 const $ = (sel) => document.querySelector(sel);
-const state = { place: null, data: null, nights: [], selected: 0, tz: "UTC" };
+const state = { place: null, data: null, nights: [], selected: 0, tz: "UTC", bortle: { status: "idle", atlas: null } };
 
 /* ---------- helpers ---------- */
 
@@ -101,6 +102,7 @@ function setPlace(place, { pushURL = true } = {}) {
     }
     history.replaceState(null, "", url);
   }
+  loadBortle();
   load();
 }
 
@@ -209,7 +211,9 @@ function renderHero() {
       <span class="stat-s">sunset ${t.night ? fmtTime(t.night.start) : "—"} · sunrise ${t.night ? fmtTime(t.night.end) : "—"}</span></div>
     <div class="stat"><span class="stat-k">Moon</span>
       <span class="stat-v">${t.moon.icon} ${Math.round(t.moon.fraction * 100)}%</span>
-      <span class="stat-s">${moonUpText(t)}</span></div>`;
+      <span class="stat-s">${moonUpText(t)}</span></div>
+    <button type="button" class="stat stat-bortle" id="bortle-slot" aria-haspopup="dialog" aria-controls="bortle-panel"></button>`;
+  renderBortle();
 }
 
 function moonUpText(n) {
@@ -464,9 +468,148 @@ async function init() {
   setupRedMode();
   setupSearch();
   setupDays();
+  setupBortle();
   state.place = placeFromURL() || (await locateByIP());
+  loadBortle();
   await load();
   setInterval(() => { if (!document.hidden) load(); }, REFRESH_MS);
+}
+
+
+/* ---------- Bortle ---------- */
+
+const overrideKey = () => `bortle:${state.place.lat.toFixed(2)},${state.place.lon.toFixed(2)}`;
+
+function currentBortle() {
+  const o = parseInt(store.get(overrideKey()), 10);
+  if (o >= 1 && o <= 9) return { value: o, source: "manual" };
+  if (state.bortle.atlas) return { value: state.bortle.atlas.bortle, source: "atlas" };
+  return null;
+}
+
+let bortleSeq = 0;
+async function loadBortle() {
+  const seq = ++bortleSeq;
+  state.bortle = { status: "loading", atlas: null };
+  renderBortle();
+  const { lat, lon } = state.place;
+  let atlas = null;
+  try { atlas = await atlasZone(lat, lon); } catch { atlas = null; }
+  if (seq !== bortleSeq) return;
+  state.bortle = { status: atlas ? "ok" : "na", atlas };
+  renderBortle();
+}
+
+function scaleHTML(value) {
+  return `<span class="bscale" aria-hidden="true">${[1, 2, 3, 4, 5, 6, 7, 8, 9]
+    .map((i) => `<span class="bseg${i === value ? " on" : ""}" style="background:${BORTLE_COLORS[i]}"></span>`)
+    .join("")}</span>`;
+}
+
+function renderBortle() {
+  const slot = $("#bortle-slot");
+  if (slot && state.place) {
+    const b = currentBortle();
+    if (!b) {
+      slot.innerHTML = `<span class="stat-k">Sky darkness</span>
+        <span class="stat-v">${state.bortle.status === "loading" ? "…" : "Bortle ?"}</span>
+        <span class="stat-s">${state.bortle.status === "loading" ? "checking light-pollution atlas" : "no atlas data here · tap to set"}</span>`;
+    } else {
+      const info = BORTLE[b.value];
+      slot.innerHTML = `<span class="stat-k">Sky darkness</span>
+        <span class="stat-v">Bortle ${b.value}${b.source === "manual" ? ' <span class="tag">set by you</span>' : ""}</span>
+        ${scaleHTML(b.value)}
+        <span class="stat-s">${esc(info.name)}</span>`;
+    }
+    slot.setAttribute("aria-label", b ? `Sky darkness: Bortle ${b.value}, ${BORTLE[b.value].name}. Show details` : "Sky darkness: unknown. Set it");
+  }
+  if (!$("#bortle-panel").hidden) renderBortlePanel();
+}
+
+function renderBortlePanel() {
+  const panel = $("#bortle-panel");
+  const b = currentBortle();
+  const a = state.bortle.atlas;
+  const info = b ? BORTLE[b.value] : null;
+  const opts = [`<option value="">Atlas estimate${a ? ` (Bortle ${a.bortle})` : " (unavailable)"}</option>`]
+    .concat([1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) =>
+      `<option value="${i}"${b?.source === "manual" && b.value === i ? " selected" : ""}>Bortle ${i} — ${BORTLE[i].name}</option>`))
+    .join("");
+  panel.innerHTML = `
+    <div class="bp-body">
+      <canvas class="sky-disc" width="180" height="180" aria-hidden="true"></canvas>
+      <div class="bp-text">
+        <p class="bp-title">${b ? `Bortle ${b.value}` : "Bortle unknown"}<span>${info ? esc(info.name) : ""}</span></p>
+        ${b ? scaleHTML(b.value) : ""}
+        <p class="bp-scale-legend" aria-hidden="true"><span>1 · darkest</span><span>9 · inner city</span></p>
+        ${info ? `<p>${esc(info.note)}</p><p class="muted small">Naked-eye limiting magnitude ≈ ${info.nelm}</p>` : ""}
+        ${a ? `<p class="muted small">Atlas ${a.year}: zone ${a.zone} · ${a.sqm} mag/arcsec² · ${a.lpi}× natural sky glow</p>` : `<p class="muted small">${state.bortle.status === "loading" ? "Checking the light-pollution atlas…" : "The atlas has no data for this spot."}</p>`}
+      </div>
+    </div>
+    <label class="bp-override">Your sky here
+      <select id="bortle-select">${opts}</select>
+    </label>
+    <p class="muted small bp-foot">Estimate from <a href="https://djlorenz.github.io/astronomy/lp/" target="_blank" rel="noopener">David Lorenz’s Light Pollution Atlas</a> (modelled from satellite data, zenith brightness). The disc is an illustration, not a photo.</p>`;
+  if (b) drawSkyDisc(panel.querySelector(".sky-disc"), b.value);
+  else panel.querySelector(".sky-disc").remove();
+  panel.querySelector("#bortle-select").addEventListener("change", (e) => {
+    const v = e.target.value;
+    if (v) store.set(overrideKey(), v);
+    else { try { localStorage.removeItem(overrideKey()); } catch { /* ignore */ } }
+    renderBortle();
+  });
+}
+
+function setupBortle() {
+  const panel = $("#bortle-panel");
+  let pinned = false;
+  let hoverTimer;
+  const finePointer = matchMedia("(hover: hover) and (pointer: fine)");
+
+  const place = () => {
+    const slot = $("#bortle-slot");
+    if (!slot) return;
+    if (matchMedia("(max-width: 720px)").matches) { panel.style.left = panel.style.top = ""; return; }
+    const r = slot.getBoundingClientRect();
+    const w = panel.offsetWidth;
+    const left = Math.max(16, Math.min(window.innerWidth - w - 16, r.right - w));
+    panel.style.left = `${left + window.scrollX}px`;
+    panel.style.top = `${r.bottom + window.scrollY + 8}px`;
+  };
+  const open = (pin) => {
+    pinned = pin || pinned;
+    panel.hidden = false;
+    panel.classList.toggle("pinned", pinned);
+    renderBortlePanel();
+    place();
+    $("#bortle-slot")?.setAttribute("aria-expanded", "true");
+  };
+  const close = () => {
+    pinned = false;
+    panel.hidden = true;
+    $("#bortle-slot")?.setAttribute("aria-expanded", "false");
+  };
+
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("#bortle-slot")) {
+      if (!panel.hidden && pinned) close();
+      else { open(true); if (!finePointer.matches) panel.querySelector("select")?.focus({ preventScroll: true }); }
+    } else if (!panel.hidden && !e.target.closest("#bortle-panel")) close();
+  });
+  document.addEventListener("mouseover", (e) => {
+    if (!finePointer.matches || pinned) return;
+    if (e.target.closest("#bortle-slot") || e.target.closest("#bortle-panel")) {
+      clearTimeout(hoverTimer);
+      if (panel.hidden) open(false);
+    } else if (!panel.hidden) {
+      clearTimeout(hoverTimer);
+      hoverTimer = setTimeout(close, 200);
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !panel.hidden) { close(); $("#bortle-slot")?.focus(); }
+  });
+  window.addEventListener("resize", () => { if (!panel.hidden) place(); });
 }
 
 init();
