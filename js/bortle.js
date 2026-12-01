@@ -200,3 +200,43 @@ export function drawSkyDisc(canvas, bortle) {
   ctx.arc(r, r, r - 0.5, 0, Math.PI * 2);
   ctx.stroke();
 }
+
+/* ---------- SQM ↔ Bortle helpers (shared by both data sources) ---------- */
+
+// Upper SQM edge of each Bortle class (index = class). Class 9 runs down to ~17.
+export const SQM_EDGES = [null, 22.0, 21.99, 21.89, 21.69, 20.49, 19.5, 18.94, 18.38, 17.8, 17.0];
+export const SQM_MIN = 17.0;
+export const SQM_MAX = 22.0;
+
+// Solid colours per class (atlas hues), for SVG fills.
+export const BORTLE_SOLID = [null, "#0b0b0b", "#424242", "#2154d8", "#6ea32a", "#fd9650", "#fb5a49", "#fb998a", "#a0a0a0", "#f2f2f2"];
+
+export function sqmToBortle(sqm) {
+  for (let i = 1; i <= 8; i++) if (sqm >= SQM_EDGES[i + 1]) return i;
+  return 9;
+}
+
+const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+
+/** Continuous colour for an SQM value, blending across the Bortle hues. */
+export function sqmColor(sqm) {
+  const s = Math.max(SQM_MIN, Math.min(SQM_MAX, sqm));
+  const b = sqmToBortle(s);
+  const hi = SQM_EDGES[b];
+  const lo = SQM_EDGES[b + 1];
+  const t = Math.max(0, Math.min(1, (hi - s) / (hi - lo)));
+  const a = hex(BORTLE_SOLID[b]);
+  const c = hex(BORTLE_SOLID[Math.min(9, b + 1)]);
+  const mix = a.map((v, i) => Math.round(v + (c[i] - v) * t * 0.5));
+  return `rgb(${mix.join(",")})`;
+}
+
+/** Parse an atlas zone SQM range like "21.51–21.69" or "< 17.80". */
+export function zoneSqmRange(z) {
+  const nums = (z.sqm.match(/\d+\.\d+/g) || []).map(Number);
+  if (z.sqm.startsWith("<")) return [SQM_MIN, nums[0]];
+  return [Math.min(...nums), Math.max(...nums)];
+}
+
+export const COMPASS = ["N", "NNE", "ENE", "E", "ESE", "SSE", "S", "SSW", "WSW", "W", "WNW", "NNW"];
+export const compassName = (az) => ["N", "NE", "NE", "E", "SE", "SE", "S", "SW", "SW", "W", "NW", "NW"][Math.round(az / 30) % 12];

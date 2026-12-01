@@ -1,12 +1,15 @@
 import { describeNight, moonAltitude } from "./astro.js";
-import { atlasZone, BORTLE, BORTLE_COLORS, drawSkyDisc } from "./bortle.js";
+import {
+  atlasZone, BORTLE, BORTLE_COLORS, BORTLE_SOLID, SQM_EDGES, SQM_MIN, SQM_MAX,
+  sqmColor, zoneSqmRange, compassName, drawSkyDisc,
+} from "./bortle.js";
 
 const HOUR = 3600 * 1000;
 const FORECAST_DAYS = 10;
 const REFRESH_MS = 15 * 60 * 1000;
 
 const $ = (sel) => document.querySelector(sel);
-const state = { place: null, data: null, nights: [], selected: 0, tz: "UTC", bortle: { status: "idle", atlas: null } };
+const state = { place: null, data: null, nights: [], selected: 0, tz: "UTC", lp: { atlas: null, atlasStatus: "idle", dss: null, dssStatus: "idle" } };
 
 /* ---------- helpers ---------- */
 
@@ -476,82 +479,236 @@ async function init() {
 }
 
 
-/* ---------- Bortle ---------- */
+/* ---------- Light pollution (atlas + DarkSkySites, aggregated) ---------- */
 
 const overrideKey = () => `bortle:${state.place.lat.toFixed(2)},${state.place.lon.toFixed(2)}`;
 
-function currentBortle() {
+function manualBortle() {
   const o = parseInt(store.get(overrideKey()), 10);
-  if (o >= 1 && o <= 9) return { value: o, source: "manual" };
-  if (state.bortle.atlas) return { value: state.bortle.atlas.bortle, source: "atlas" };
-  return null;
+  return o >= 1 && o <= 9 ? o : null;
 }
 
-let bortleSeq = 0;
+/**
+ * Combine both sources into one reading.
+ *  - range: lowest..highest Bortle class the sources give (one number when they agree)
+ *  - primary: the single class used for the sky disc (DarkSkySites' current monthly
+ *    value when present, otherwise the atlas)
+ */
+function lightPollution() {
+  const { atlas, dss } = state.lp;
+  const manual = manualBortle();
+  const classes = [dss?.zenith?.bortle, atlas?.bortle].filter((v) => v >= 1 && v <= 9);
+  const auto = classes.length
+    ? { lo: Math.min(...classes), hi: Math.max(...classes), primary: classes[0] }
+    : null;
+  if (manual) return { lo: manual, hi: manual, primary: manual, manual: true, auto };
+  return auto ? { ...auto, manual: false, auto } : null;
+}
+
+const bortleText = (r) => (r.lo === r.hi ? `Bortle ${r.lo}` : `Bortle ${r.lo}–${r.hi}`);
+const bortleName = (r) => (r.lo === r.hi ? BORTLE[r.lo].name : `${BORTLE[r.lo].name} → ${BORTLE[r.hi].name.toLowerCase()}`);
+
+function horizonSummary() {
+  const h = state.lp.dss?.horizon;
+  if (!h?.samples?.length) return null;
+  const low = h.samples.filter((s) => s.alt === Math.min(...h.altitudes));
+  if (!low.length) return null;
+  const brightest = low.reduce((a, b) => (b.sqm < a.sqm ? b : a));
+  const darkest = low.reduce((a, b) => (b.sqm > a.sqm ? b : a));
+  return { brightest, darkest, spread: darkest.sqm - brightest.sqm };
+}
+
+let lpSeq = 0;
+const dssCache = new Map();
 async function loadBortle() {
-  const seq = ++bortleSeq;
-  state.bortle = { status: "loading", atlas: null };
+  const seq = ++lpSeq;
+  state.lp = { atlas: null, atlasStatus: "loading", dss: null, dssStatus: "loading" };
   renderBortle();
   const { lat, lon } = state.place;
-  let atlas = null;
-  try { atlas = await atlasZone(lat, lon); } catch { atlas = null; }
-  if (seq !== bortleSeq) return;
-  state.bortle = { status: atlas ? "ok" : "na", atlas };
-  renderBortle();
+
+  atlasZone(lat, lon)
+    .catch(() => null)
+    .then((atlas) => {
+      if (seq !== lpSeq) return;
+      state.lp.atlas = atlas;
+      state.lp.atlasStatus = atlas ? "ok" : "na";
+      renderBortle();
+    });
+
+  const key = `${lat.toFixed(2)},${lon.toFixed(2)}`;
+  if (!dssCache.has(key)) {
+    dssCache.set(key, getJSON(`/api/lightpollution?lat=${lat.toFixed(2)}&lng=${lon.toFixed(2)}`, 20000)
+      .catch((e) => { dssCache.delete(key); throw e; }));
+  }
+  dssCache.get(key)
+    .then((dss) => ({ dss, ok: !!(dss.zenith || dss.horizon) }))
+    .catch(() => ({ dss: null, ok: false }))
+    .then(({ dss, ok }) => {
+      if (seq !== lpSeq) return;
+      state.lp.dss = dss;
+      state.lp.dssStatus = ok ? "ok" : "na";
+      renderBortle();
+    });
 }
 
-function scaleHTML(value) {
+function scaleHTML(lo, hi = lo) {
   return `<span class="bscale" aria-hidden="true">${[1, 2, 3, 4, 5, 6, 7, 8, 9]
-    .map((i) => `<span class="bseg${i === value ? " on" : ""}" style="background:${BORTLE_COLORS[i]}"></span>`)
+    .map((i) => `<span class="bseg${i >= lo && i <= hi ? " on" : ""}" style="background:${BORTLE_COLORS[i]}"></span>`)
     .join("")}</span>`;
 }
 
 function renderBortle() {
   const slot = $("#bortle-slot");
   if (slot && state.place) {
-    const b = currentBortle();
-    if (!b) {
-      slot.innerHTML = `<span class="stat-k">Sky darkness</span>
-        <span class="stat-v">${state.bortle.status === "loading" ? "…" : "Bortle ?"}</span>
-        <span class="stat-s">${state.bortle.status === "loading" ? "checking light-pollution atlas" : "no atlas data here · tap to set"}</span>`;
+    const r = lightPollution();
+    const loading = state.lp.atlasStatus === "loading" && state.lp.dssStatus === "loading";
+    const sqm = state.lp.dss?.zenith?.sqm;
+    const hz = horizonSummary();
+    if (!r) {
+      slot.innerHTML = `<span class="stat-k">Light pollution</span>
+        <span class="stat-v">${loading ? "…" : "Unknown"}</span>
+        <span class="stat-s">${loading ? "checking sky-brightness data" : "no data for this spot · tap to set"}</span>`;
     } else {
-      const info = BORTLE[b.value];
-      slot.innerHTML = `<span class="stat-k">Sky darkness</span>
-        <span class="stat-v">Bortle ${b.value}${b.source === "manual" ? ' <span class="tag">set by you</span>' : ""}</span>
-        ${scaleHTML(b.value)}
-        <span class="stat-s">${esc(info.name)}</span>`;
+      const sub = [
+        sqm != null && !r.manual ? `${sqm.toFixed(2)} mag/arcsec²` : null,
+        hz && hz.spread >= 0.15 && !r.manual ? `glow to the ${compassName(hz.brightest.az)}` : null,
+      ].filter(Boolean).join(" · ");
+      slot.innerHTML = `<span class="stat-k">Light pollution</span>
+        <span class="stat-v">${bortleText(r)}${r.manual ? ' <span class="tag">set by you</span>' : ""}</span>
+        ${scaleHTML(r.lo, r.hi)}
+        <span class="stat-s">${esc(sub || bortleName(r))}</span>`;
     }
-    slot.setAttribute("aria-label", b ? `Sky darkness: Bortle ${b.value}, ${BORTLE[b.value].name}. Show details` : "Sky darkness: unknown. Set it");
+    slot.setAttribute("aria-label", r ? `Light pollution: ${bortleText(r)}, ${bortleName(r)}. Show details` : "Light pollution: unknown. Set it");
   }
   if (!$("#bortle-panel").hidden) renderBortlePanel();
 }
 
+/* Overhead brightness ruler: atlas zone as a band, DarkSkySites as a pin. */
+function ruler() {
+  const { atlas, dss } = state.lp;
+  const z = dss?.zenith;
+  if (!atlas && !z) return "";
+  // Each Bortle class gets an equal width (lining up with the 1–9 scale);
+  // SQM is placed linearly inside its class. Left = darkest.
+  const pos = (sqm) => {
+    const v = Math.max(SQM_MIN, Math.min(SQM_MAX, sqm));
+    let b = 9;
+    for (let i = 1; i <= 8; i++) if (v >= SQM_EDGES[i + 1]) { b = i; break; }
+    const frac = (SQM_EDGES[b] - v) / (SQM_EDGES[b] - SQM_EDGES[b + 1]);
+    return ((b - 1 + frac) / 9) * 100;
+  };
+  const bands = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((b) =>
+    `<span class="rb" style="left:${((b - 1) / 9) * 100}%;width:${100 / 9}%;background:${BORTLE_SOLID[b]}" title="Bortle ${b}: ${SQM_EDGES[b + 1]}–${SQM_EDGES[b]} mag/arcsec²"><i>${b}</i></span>`).join("");
+  let atlasMark = "";
+  let agree = null;
+  if (atlas) {
+    const [lo, hi] = zoneSqmRange(atlas);
+    atlasMark = `<span class="r-atlas" style="left:${pos(hi)}%;width:${Math.max(1.2, pos(lo) - pos(hi))}%"
+      title="Atlas zone ${atlas.zone}: ${atlas.sqm} mag/arcsec²"></span>`;
+    if (z) agree = z.sqm >= lo - 0.05 && z.sqm <= hi + 0.05;
+  }
+  const pin = z ? `<span class="r-pin" style="left:${pos(z.sqm)}%" title="DarkSkySites: ${z.sqm} mag/arcsec²"></span>` : "";
+  return `
+    <section class="lp-sec">
+      <h3>Overhead <span class="muted">zenith sky brightness</span></h3>
+      <div class="ruler" role="img" aria-label="Zenith sky brightness: ${z ? `DarkSkySites ${z.sqm}` : ""}${atlas ? ` atlas zone ${atlas.zone} ${atlas.sqm}` : ""} mag per square arcsecond">
+        <div class="r-track">${bands}${atlasMark}${pin}</div>
+        <div class="r-axis" aria-hidden="true"><span>darkest · 22.0</span><span>Bortle class (SQM placed within each)</span><span>17.0 · brightest</span></div>
+      </div>
+      <ul class="r-legend">
+        ${z ? `<li><span class="key-pin"></span><span><strong>${z.sqm.toFixed(2)}</strong> mag/arcsec² → Bortle ${z.bortle}<em>DarkSkySites, ${esc(fmtDataset(z.dataset))}</em></span></li>` : ""}
+        ${atlas ? `<li><span class="key-band"></span><span><strong>${esc(atlas.sqm)}</strong> mag/arcsec² → Bortle ${atlas.bortle}<em>Light Pollution Atlas ${atlas.year}, zone ${atlas.zone} · ${esc(atlas.lpi)}× natural glow</em></span></li>` : ""}
+      </ul>
+      ${agree === true && z.bortle !== atlas.bortle ? `<p class="muted small">✓ Both sources measure the same brightness. It sits right on a class boundary, and they draw the Bortle line slightly differently, hence the range.</p>`
+        : agree === true ? `<p class="muted small">✓ Both sources agree.</p>` : agree === false ? `<p class="muted small">The sources differ a little: different years, models and Bortle cut-offs. The range above covers both.</p>` : ""}
+    </section>`;
+}
+
+function fmtDataset(id) {
+  const m = /^(\d{2})_(\d{4})$/.exec(id || "");
+  if (!m) return id || "latest";
+  return new Date(Date.UTC(+m[2], +m[1] - 1, 1)).toLocaleString("en-GB", { month: "short", year: "numeric", timeZone: "UTC" });
+}
+
+/* Horizon dome: sky seen from above, north up. Outer ring = 15° altitude,
+   inner ring = 45°, centre = zenith. Each wedge is coloured by its Bortle class. */
+function dome() {
+  const h = state.lp.dss?.horizon;
+  const z = state.lp.dss?.zenith;
+  if (!h?.samples?.length) {
+    return state.lp.dssStatus === "loading"
+      ? `<section class="lp-sec"><h3>Around the horizon</h3><p class="muted small">Loading…</p></section>` : "";
+  }
+  const C = 100, R = [0, 30, 62, 92]; // centre, zenith radius, 45° ring, 15° ring
+  const step = h.azimuthStep;
+  const [lowAlt, highAlt] = [Math.min(...h.altitudes), Math.max(...h.altitudes)];
+  const pt = (r, deg) => {
+    const a = ((deg - 90) * Math.PI) / 180;
+    return `${(C + r * Math.cos(a)).toFixed(2)},${(C + r * Math.sin(a)).toFixed(2)}`;
+  };
+  const wedge = (r0, r1, az, s) => {
+    const a0 = az - step / 2, a1 = az + step / 2;
+    return `<path d="M${pt(r1, a0)} A${r1},${r1} 0 0 1 ${pt(r1, a1)} L${pt(r0, a1)} A${r0},${r0} 0 0 0 ${pt(r0, a0)} Z"
+      fill="${BORTLE_SOLID[s.bortle] || sqmColor(s.sqm)}" class="dw"><title>${compassName(s.az)} (${s.az}°), ${s.alt}° up: ${s.sqm.toFixed(2)} mag/arcsec² · Bortle ${s.bortle}</title></path>`;
+  };
+  const rings = h.samples.map((s) => (s.alt === lowAlt ? wedge(R[2], R[3], s.az, s) : s.alt === highAlt ? wedge(R[1], R[2], s.az, s) : "")).join("");
+  const centre = z ? `<circle cx="${C}" cy="${C}" r="${R[1]}" fill="${BORTLE_SOLID[z.bortle]}" class="dw"><title>Zenith: ${z.sqm.toFixed(2)} mag/arcsec² · Bortle ${z.bortle}</title></circle>` : "";
+  const labels = [["N", 0], ["E", 90], ["S", 180], ["W", 270]]
+    .map(([l, d]) => `<text x="${pt(104, d).split(",")[0]}" y="${pt(104, d).split(",")[1]}" class="dl">${l}</text>`).join("");
+  const hz = horizonSummary();
+  const tip = hz && hz.spread >= 0.15
+    ? `<p><strong>Darkest toward the ${compassName(hz.darkest.az)}</strong> (${hz.darkest.sqm.toFixed(2)}, Bortle ${hz.darkest.bortle}). Brightest glow toward the ${compassName(hz.brightest.az)} (${hz.brightest.sqm.toFixed(2)}, Bortle ${hz.brightest.bortle}).</p>`
+    : hz ? `<p>Glow is about even in every direction (${hz.brightest.sqm.toFixed(2)}–${hz.darkest.sqm.toFixed(2)}).</p>` : "";
+  return `
+    <section class="lp-sec lp-dome">
+      <h3>Around the horizon <span class="muted">where the light domes are</span></h3>
+      <div class="dome-wrap">
+        <svg viewBox="-12 -12 224 224" class="dome" role="img" aria-label="Sky brightness by direction">${rings}${centre}${labels}</svg>
+        <div class="dome-text">
+          ${tip}
+          <p class="muted small">Map view, north up. Outer ring ${lowAlt}° above the horizon, inner ring ${highAlt}°, centre straight up. Hover or tap a wedge for its value.</p>
+        </div>
+      </div>
+    </section>`;
+}
+
 function renderBortlePanel() {
   const panel = $("#bortle-panel");
-  const b = currentBortle();
-  const a = state.bortle.atlas;
-  const info = b ? BORTLE[b.value] : null;
-  const opts = [`<option value="">Atlas estimate${a ? ` (Bortle ${a.bortle})` : " (unavailable)"}</option>`]
+  const r = lightPollution();
+  const info = r ? BORTLE[r.primary] : null;
+  const auto = r?.auto;
+  const opts = [`<option value="">Automatic${auto ? ` (${bortleText(auto)})` : " (unavailable)"}</option>`]
     .concat([1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) =>
-      `<option value="${i}"${b?.source === "manual" && b.value === i ? " selected" : ""}>Bortle ${i} — ${BORTLE[i].name}</option>`))
+      `<option value="${i}"${r?.manual && r.lo === i ? " selected" : ""}>Bortle ${i} — ${BORTLE[i].name}</option>`))
     .join("");
+  const status = [
+    state.lp.dssStatus === "loading" ? "DarkSkySites loading…" : state.lp.dssStatus === "na" ? "DarkSkySites unavailable" : null,
+    state.lp.atlasStatus === "loading" ? "atlas loading…" : state.lp.atlasStatus === "na" ? "atlas has no data here" : null,
+  ].filter(Boolean).join(" · ");
+
   panel.innerHTML = `
-    <div class="bp-body">
-      <canvas class="sky-disc" width="180" height="180" aria-hidden="true"></canvas>
+    <header class="lp-head">
+      <canvas class="sky-disc" aria-hidden="true"></canvas>
       <div class="bp-text">
-        <p class="bp-title">${b ? `Bortle ${b.value}` : "Bortle unknown"}<span>${info ? esc(info.name) : ""}</span></p>
-        ${b ? scaleHTML(b.value) : ""}
+        <p class="bp-label">Light pollution</p>
+        <p class="bp-title">${r ? bortleText(r) : "Unknown"}${r?.manual ? ' <span class="tag">set by you</span>' : ""}<span>${r ? esc(bortleName(r)) : ""}</span></p>
+        ${r ? scaleHTML(r.lo, r.hi) : ""}
         <p class="bp-scale-legend" aria-hidden="true"><span>1 · darkest</span><span>9 · inner city</span></p>
-        ${info ? `<p>${esc(info.note)}</p><p class="muted small">Naked-eye limiting magnitude ≈ ${info.nelm}</p>` : ""}
-        ${a ? `<p class="muted small">Atlas ${a.year}: zone ${a.zone} · ${a.sqm} mag/arcsec² · ${a.lpi}× natural sky glow</p>` : `<p class="muted small">${state.bortle.status === "loading" ? "Checking the light-pollution atlas…" : "The atlas has no data for this spot."}</p>`}
+        ${info ? `<p class="small">${esc(info.note)} Naked-eye limit ≈ mag ${info.nelm}.</p>` : ""}
       </div>
-    </div>
+    </header>
+    ${r?.manual ? "" : ruler()}
+    ${dome()}
+    ${status ? `<p class="muted small">${status}</p>` : ""}
     <label class="bp-override">Your sky here
       <select id="bortle-select">${opts}</select>
     </label>
-    <p class="muted small bp-foot">Estimate from <a href="https://djlorenz.github.io/astronomy/lp/" target="_blank" rel="noopener">David Lorenz’s Light Pollution Atlas</a> (modelled from satellite data, zenith brightness). The disc is an illustration, not a photo.</p>`;
-  if (b) drawSkyDisc(panel.querySelector(".sky-disc"), b.value);
-  else panel.querySelector(".sky-disc").remove();
+    <p class="muted small bp-foot">Data: <a href="https://darkskysites.com" target="_blank" rel="noopener">DarkSkySites.com</a> ·
+      <a href="https://djlorenz.github.io/astronomy/lp/" target="_blank" rel="noopener">Light Pollution Atlas</a> by David Lorenz.
+      Both are models from satellite data, not live readings. The sky disc is an illustration.</p>`;
+
+  const disc = panel.querySelector(".sky-disc");
+  if (r) drawSkyDisc(disc, r.primary); else disc.remove();
   panel.querySelector("#bortle-select").addEventListener("change", (e) => {
     const v = e.target.value;
     if (v) store.set(overrideKey(), v);
