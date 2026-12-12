@@ -1,0 +1,245 @@
+// Public JSON feed (v1) for apps such as PlanCapPro.
+//   GET /api/v1/conditions?lat=41.39&lon=2.17
+//   GET /api/v1/places?q=barcel
+//   GET /api/v1/whereami
+// Any other /api/… path answers a JSON 404 (except /api/lightpollution,
+// which has its own function).
+//
+// Every judgement (seeing word, levels, dew, night averages) comes from
+// js/conditions.js, the same module the page uses.
+//
+// Stability: within /api/v1/ fields are only ever added — never renamed,
+// removed or changed in unit/meaning. Breaking changes go to /api/v2/.
+//
+// Open-Meteo: set OPEN_METEO_API_KEY to use the commercial "customer-" hosts;
+// without it the free hosts are used.
+
+import {
+  DEW_WORDS, KMH_PER_KT, FORECAST_HOURLY, AIR_HOURLY,
+  cloudLevel, jetLevel, aodLevel, dewLevel, seeingFromJet, hoursFrom, summarizeNight,
+} from "../../js/conditions.js";
+import { describeNight } from "../../js/astro.js";
+
+const HOUR = 3600 * 1000;
+const PAST_H = 48;
+const AHEAD_H = 96;            // ≥ 72 h required; 96 keeps the answer well under 60 KB
+const NIGHTS = 7;
+const UPSTREAM_TIMEOUT = 8000;
+const SITE = "https://canishootthestars.netlify.app";
+
+/* ---------- helpers ---------- */
+
+const dropNulls = (_k, v) => (v === null || v === undefined || Number.isNaN(v) ? undefined : v);
+
+function send(status, body, cache) {
+  return new Response(JSON.stringify({ version: 1, ...body }, dropNulls), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Access-Control-Allow-Origin": "*",
+      ...cache,
+    },
+  });
+}
+
+const NO_STORE = { "Cache-Control": "no-store", "Netlify-CDN-Cache-Control": "no-store" };
+const fail = (status, error, cache = NO_STORE) => send(status, { error }, cache);
+
+function hosts() {
+  const key = process.env.OPEN_METEO_API_KEY;
+  const pre = key ? "customer-" : "";
+  return {
+    forecast: `https://${pre}api.open-meteo.com/v1/forecast`,
+    air: `https://${pre}air-quality-api.open-meteo.com/v1/air-quality`,
+    geo: `https://${pre}geocoding-api.open-meteo.com/v1/search`,
+    key: key ? `&apikey=${encodeURIComponent(key)}` : "",
+  };
+}
+
+async function upstream(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(UPSTREAM_TIMEOUT) });
+  if (!res.ok) throw new Error(`upstream HTTP ${res.status}`);
+  const body = await res.json();
+  if (body?.error) throw new Error(body.reason || "upstream error");
+  return body;
+}
+
+const iso = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
+const isoMinute = (ms) => iso(Math.round(ms / 60000) * 60000);
+const r0 = (x) => (x == null ? null : Math.round(x));
+const r1 = (x) => (x == null ? null : Math.round(x * 10) / 10);
+const r2 = (x) => (x == null ? null : Math.round(x * 100) / 100);
+
+function parseCoord(v, max) {
+  if (v == null || v.trim() === "") return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || Math.abs(n) > max) return null;
+  return Math.round(n * 100) / 100;
+}
+
+/* ---------- /api/v1/conditions ---------- */
+
+function hourEntry(h) {
+  const seeing = seeingFromJet(h.jet);
+  const dl = dewLevel(h.temp, h.dew, h.rh);
+  return {
+    time: iso(h.t),
+    seeing: seeing?.word,
+    jetStreamKt: r0(h.jet == null ? null : h.jet / KMH_PER_KT),
+    aod: r2(h.aod),
+    cloudCoverPct: r0(h.cloud),
+    cloudLowPct: r0(h.low),
+    cloudMidPct: r0(h.mid),
+    cloudHighPct: r0(h.high),
+    temperatureC: r1(h.temp),
+    dewPointC: r1(h.dew),
+    dewPointSpreadC: h.temp != null && h.dew != null ? r1(h.temp - h.dew) : null,
+    humidityPct: r0(h.rh),
+    dewRisk: dl == null ? null : DEW_WORDS[dl],
+    windKmh: r0(h.wind),
+    windGustKmh: r0(h.gust),
+    levels: {
+      seeing: seeing?.level,
+      jetStream: jetLevel(h.jet),
+      aod: aodLevel(h.aod, h.dust),
+      cloudCover: cloudLevel(h.cloud),
+      dew: dl,
+    },
+  };
+}
+
+async function conditions(url) {
+  const lat = parseCoord(url.searchParams.get("lat"), 90);
+  const lon = parseCoord(url.searchParams.get("lon"), 180);
+  if (lat == null || lon == null) return fail(400, "lat and lon must be decimal degrees");
+
+  const H = hosts();
+  const common = `latitude=${lat}&longitude=${lon}&timezone=auto&timeformat=unixtime&past_days=2${H.key}`;
+  const [fc, aq] = await Promise.allSettled([
+    upstream(`${H.forecast}?${common}&hourly=${FORECAST_HOURLY.join(",")}&daily=sunrise&forecast_days=${NIGHTS + 1}`),
+    upstream(`${H.air}?${common}&hourly=${AIR_HOURLY.join(",")}&forecast_days=5`),
+  ]);
+  if (fc.status === "rejected") return fail(502, "upstream unavailable");
+  const forecast = fc.value;
+  const air = aq.status === "fulfilled" ? aq.value : null;
+
+  const nowMs = Date.now();
+  const thisHour = Math.floor(nowMs / HOUR) * HOUR;
+  const hours = hoursFrom(forecast, air);
+  // First hour at most 48 h old (so 47–48 h back), last at least 72 h ahead.
+  const hourly = hours.filter((h) => h.t >= nowMs - PAST_H * HOUR && h.t <= thisHour + AHEAD_H * HOUR);
+  const nowRow = hours.find((h) => h.t === thisHour);
+
+  const tz = forecast.timezone || "UTC";
+  const localDate = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" });
+  const nights = (forecast.daily?.time || [])
+    .map((midnight) => {
+      const noon = midnight * 1000 + 12 * HOUR;
+      const n = describeNight(noon, lat, lon);
+      const s = summarizeNight(n, hours);
+      return { n, s, noon };
+    })
+    .filter(({ n, s }) => n.night && n.night.end > nowMs && s.avg != null)
+    .slice(0, NIGHTS)
+    .map(({ n, s, noon }) => ({
+      date: localDate.format(noon),
+      darkStart: n.dark ? isoMinute(n.dark.start) : null,
+      darkEnd: n.dark ? isoMinute(n.dark.end) : null,
+      cloudCoverPct: r0(s.avg),
+      seeing: s.seeing?.word,
+      level: cloudLevel(s.avg),
+      // Additions beyond the original brief (v1 only ever adds fields):
+      averagedOver: s.windowKind,                     // "dark" (astro darkness) or "night" (sunset→sunrise)
+      sunset: isoMinute(n.night.start),
+      sunrise: isoMinute(n.night.end),
+      seeingLevel: s.seeing?.level,
+      jetStreamMaxKt: r0(s.jetMax == null ? null : s.jetMax / KMH_PER_KT),
+      dewRisk: s.dewMaxLevel == null ? null : DEW_WORDS[s.dewMaxLevel],
+      moonIlluminationPct: r0(n.moon.fraction * 100),
+    }));
+
+  const issued = nowMs;
+  return send(200, {
+    issued: iso(issued),
+    nextUpdate: iso(issued + 30 * 60 * 1000),
+    location: { lat, lon, elevationM: r0(forecast.elevation), timezone: tz },
+    attribution: "Weather data by Open-Meteo.com (CC BY 4.0); air quality by CAMS",
+    siteUrl: `${SITE}/?lat=${lat}&lon=${lon}`,
+    now: nowRow ? hourEntry(nowRow) : null,
+    hourly: hourly.map(hourEntry),
+    nights,
+  }, {
+    "Cache-Control": "public, max-age=600",
+    "Netlify-CDN-Cache-Control": "public, durable, max-age=1800, stale-while-revalidate=1800",
+    "Netlify-Vary": "query=lat|lon",
+  });
+}
+
+/* ---------- /api/v1/places ---------- */
+
+async function places(url) {
+  const q = (url.searchParams.get("q") || "").trim();
+  if (q.length < 2) return fail(400, "q must be at least 2 characters");
+  const H = hosts();
+  let body;
+  try {
+    body = await upstream(`${H.geo}?name=${encodeURIComponent(q)}&count=10&language=en&format=json${H.key}`);
+  } catch {
+    return fail(502, "upstream unavailable");
+  }
+  const results = (body.results || []).slice(0, 10).map((r) => ({
+    name: r.name,
+    admin1: r.admin1,
+    country: r.country,
+    countryCode: r.country_code,
+    lat: r.latitude,
+    lon: r.longitude,
+    elevationM: r0(r.elevation),
+    timezone: r.timezone,
+    population: r.population,
+  }));
+  return send(200, { results }, {
+    "Cache-Control": "public, max-age=3600",
+    "Netlify-CDN-Cache-Control": "public, durable, max-age=86400",
+    "Netlify-Vary": "query=q",
+  });
+}
+
+/* ---------- /api/v1/whereami ---------- */
+
+function whereami(context) {
+  const g = context?.geo || {};
+  const PRIVATE = { "Cache-Control": "private, no-store", "Netlify-CDN-Cache-Control": "no-store" };
+  if (!Number.isFinite(g.latitude) || !Number.isFinite(g.longitude)) return fail(404, "unknown", PRIVATE);
+  return send(200, {
+    lat: Math.round(g.latitude * 100) / 100,
+    lon: Math.round(g.longitude * 100) / 100,
+    city: g.city,
+    region: g.subdivision?.name,
+    countryCode: g.country?.code,
+    timezone: g.timezone,
+    accuracy: "city",
+  }, PRIVATE);
+}
+
+/* ---------- router ---------- */
+
+export default async (req, context) => {
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/\/+$/, "");
+  if (req.method !== "GET" && req.method !== "HEAD") return fail(405, "method not allowed");
+  try {
+    if (path === "/api/v1/conditions") return await conditions(url);
+    if (path === "/api/v1/places") return await places(url);
+    if (path === "/api/v1/whereami") return whereami(context);
+  } catch {
+    return fail(502, "upstream unavailable");
+  }
+  return fail(404, "not found", { "Cache-Control": "public, max-age=60", "Netlify-CDN-Cache-Control": "public, max-age=60" });
+};
+
+export const config = {
+  path: "/api/*",
+  excludedPath: ["/api/lightpollution"],
+};
+

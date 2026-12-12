@@ -3,6 +3,10 @@
   publish = "."
   command = ""
 
+# Functions import shared modules from ../../js/, so bundle them with esbuild.
+[functions]
+  node_bundler = "esbuild"
+
 [[headers]]
   for = "/*"
   [headers.values]

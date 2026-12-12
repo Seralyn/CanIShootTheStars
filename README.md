@@ -61,3 +61,18 @@ python3 -m http.server 8080
    Responses are cached on Netlify's CDN for 30 days per ~1 km location, so the free
    plan (500 calls/day) goes a long way.
 4. Deploy. Every push to `main` redeploys automatically.
+
+## JSON feed (`/api/v1/`)
+
+Public, read-only, no key. Used by the PlanCapPro desktop app. Within v1 fields are only ever
+added; breaking changes would go to `/api/v2/` with v1 kept for at least 12 months.
+
+| Endpoint | What |
+|---|---|
+| `GET /api/v1/conditions?lat=41.39&lon=2.17` | Now, hourly (≈48 h back to 96 h ahead) and nightly conditions |
+| `GET /api/v1/places?q=barcel` | Place search (Open-Meteo geocoding) |
+| `GET /api/v1/whereami` | Approximate location of the caller's IP (Netlify geo; never cached) |
+
+All judgements (seeing word, the 0–4 `levels`, dew risk, night averages) come from
+`js/conditions.js`, the same module the page uses, so the feed and the page always agree.
+Set `OPEN_METEO_API_KEY` in Netlify to switch the feed to Open-Meteo's commercial hosts.
