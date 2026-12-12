@@ -673,7 +673,10 @@ async function loadBortle() {
       .catch((e) => { dssCache.delete(key); throw e; }));
   }
   dssCache.get(key)
-    .then((dss) => ({ dss, ok: !!(dss.zenith || dss.horizon) }))
+    // Safety net: ignore an answer that is for different coordinates (a CDN mix-up).
+    .then((dss) => (Math.abs(dss.lat - +lat.toFixed(2)) > 0.006 || Math.abs(dss.lng - +lon.toFixed(2)) > 0.006
+      ? { dss: null, ok: false }
+      : { dss, ok: !!(dss.zenith || dss.horizon) }))
     .catch(() => ({ dss: null, ok: false }))
     .then(({ dss, ok }) => {
       if (seq !== lpSeq) return;
