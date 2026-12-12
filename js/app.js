@@ -1,7 +1,7 @@
 import { describeNight, moonAltitude } from "./astro.js";
 import {
   verdict, seeingEstimate, transparency, dewLevel, dewWarning, DEW_WORDS,
-  byTime, hoursFrom, summarizeNight, FORECAST_HOURLY, AIR_HOURLY, KMH_PER_KT,
+  byTime, hoursFrom, summarizeNight, FORECAST_HOURLY, UPPER_HOURLY, AIR_HOURLY, KMH_PER_KT,
 } from "./conditions.js";
 import {
   atlasZone, BORTLE, BORTLE_COLORS, BORTLE_SOLID, SQM_EDGES, SQM_MIN, SQM_MAX,
@@ -117,6 +117,14 @@ async function fetchForecast({ lat, lon }) {
   return getJSON(url, 12000);
 }
 
+// Upper-air profile for the arcsec seeing estimate (heavier, so fetched in parallel).
+function fetchUpper({ lat, lon }) {
+  return getJSON(
+    `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
+    `&hourly=${UPPER_HOURLY.join(",")}&timezone=auto&timeformat=unixtime` +
+    `&past_days=1&forecast_days=${FORECAST_DAYS}`, 20000);
+}
+
 // Independent weather models, to show how much the forecast can be trusted.
 const MODELS = [
   { id: "ecmwf_ifs025", name: "ECMWF" },
@@ -139,9 +147,9 @@ function fetchAir({ lat, lon }) {
     `&hourly=${AIR_HOURLY.join(",")}&timezone=auto&timeformat=unixtime&past_days=1&forecast_days=7`, 15000);
 }
 
-function buildHours(data, models = null, air = null) {
+function buildHours(data, models = null, air = null, upper = null) {
   const modelMap = byTime(models, Object.fromEntries(MODELS.map((m) => [m.name, `cloud_cover_${m.id}`])));
-  return hoursFrom(data, air).map((h) => {
+  return hoursFrom(data, air, upper).map((h) => {
     const m = modelMap.get(h.t) || {};
     const vals = Object.values(m).filter((v) => v != null);
     return {
@@ -460,15 +468,16 @@ async function load() {
   $("#error").hidden = true;
   try {
     const place = state.place;
-    const extras = Promise.allSettled([fetchModels(place), fetchAir(place)]);
+    const extras = Promise.allSettled([fetchModels(place), fetchAir(place), fetchUpper(place)]);
     const data = await fetchForecast(place);
-    const [models, air] = (await extras).map((r) => (r.status === "fulfilled" ? r.value : null));
+    const [models, air, upper] = (await extras).map((r) => (r.status === "fulfilled" ? r.value : null));
     if (seq !== loadSeq) return; // a newer location was chosen meanwhile
     state.data = data;
     state.models = models;
     state.air = air;
     state.tz = data.timezone || "UTC";
-    state.hours = buildHours(data, models, air);
+    state.upper = upper;
+    state.hours = buildHours(data, models, air, upper);
     state.nights = buildNights(data, state.hours);
     state.selected = Math.min(state.selected, Math.max(0, state.nights.length - 1));
     render();

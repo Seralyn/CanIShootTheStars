@@ -15,7 +15,7 @@
 // without it the free hosts are used.
 
 import {
-  DEW_WORDS, KMH_PER_KT, FORECAST_HOURLY, AIR_HOURLY,
+  DEW_WORDS, KMH_PER_KT, FORECAST_HOURLY, UPPER_HOURLY, AIR_HOURLY,
   cloudLevel, jetLevel, aodLevel, dewLevel, seeingEstimate, hoursFrom, summarizeNight,
 } from "../../js/conditions.js";
 import { describeNight } from "../../js/astro.js";
@@ -117,17 +117,23 @@ async function conditions(url) {
 
   const H = hosts();
   const common = `latitude=${lat}&longitude=${lon}&timezone=auto&timeformat=unixtime&past_days=2${H.key}`;
-  const [fc, aq] = await Promise.allSettled([
+  // Three calls in parallel: the light forecast (required), the upper-air
+  // profile for the arcsec seeing estimate, and air quality (both optional).
+  const [fc, up, aq] = await Promise.allSettled([
     upstream(`${H.forecast}?${common}&hourly=${FORECAST_HOURLY.join(",")}&daily=sunrise&forecast_days=${NIGHTS + 1}`),
+    // Profile only as far as `hourly` reaches (4 days): keeps this heavy call fast.
+    // Later nights fall back to jet-stream seeing (seeingBasis "jetStream").
+    upstream(`${H.forecast}?${common}&hourly=${UPPER_HOURLY.join(",")}&forecast_days=4`),
     upstream(`${H.air}?${common}&hourly=${AIR_HOURLY.join(",")}&forecast_days=5`),
   ]);
   if (fc.status === "rejected") return fail(502, "upstream unavailable");
   const forecast = fc.value;
+  const upper = up.status === "fulfilled" ? up.value : null;
   const air = aq.status === "fulfilled" ? aq.value : null;
 
   const nowMs = Date.now();
   const thisHour = Math.floor(nowMs / HOUR) * HOUR;
-  const hours = hoursFrom(forecast, air);
+  const hours = hoursFrom(forecast, air, upper);
   // First hour at most 48 h old (so 47–48 h back), last at least 72 h ahead.
   const hourly = hours.filter((h) => h.t >= nowMs - PAST_H * HOUR && h.t <= thisHour + AHEAD_H * HOUR);
   const nowRow = hours.find((h) => h.t === thisHour);
@@ -174,9 +180,14 @@ async function conditions(url) {
     now: nowRow ? hourEntry(nowRow) : null,
     hourly: hourly.map(hourEntry),
     nights,
-  }, {
+  }, upper && air ? {
     "Cache-Control": "public, max-age=600",
     "Netlify-CDN-Cache-Control": "public, durable, max-age=1800, stale-while-revalidate=1800",
+    "Netlify-Vary": "query=lat|lon",
+  } : {
+    // Partial answer (profile or air quality missing): cache briefly so a retry fills it in.
+    "Cache-Control": "public, max-age=120",
+    "Netlify-CDN-Cache-Control": "public, max-age=300",
     "Netlify-Vary": "query=lat|lon",
   });
 }

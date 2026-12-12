@@ -216,20 +216,26 @@ export function byTime(block, fields) {
   return map;
 }
 
-export const FORECAST_HOURLY = [...new Set([
+// Light request: everything except the upper-air profile.
+export const FORECAST_HOURLY = [
   "cloud_cover", "cloud_cover_low", "cloud_cover_mid", "cloud_cover_high",
   "temperature_2m", "dew_point_2m", "relative_humidity_2m", "wind_speed_10m", "wind_gusts_10m",
-  "wind_speed_250hPa", "surface_pressure", ...PL_VARS,
-])];
+  "wind_speed_250hPa",
+];
+// Heavy request (fetched in parallel): the profile for the arcsec estimate.
+// If it's slow or fails, seeing falls back to the jet-stream bins.
+export const UPPER_HOURLY = ["surface_pressure", ...PL_VARS];
 export const AIR_HOURLY = ["aerosol_optical_depth", "dust"];
 
-/** Build hour rows from an Open-Meteo forecast (and optional air-quality) response. */
-export function hoursFrom(forecast, air = null) {
+/** Build hour rows from an Open-Meteo forecast plus optional air-quality and upper-air responses. */
+export function hoursFrom(forecast, air = null, upper = null) {
   const h = forecast.hourly;
   const airMap = byTime(air, { aod: "aerosol_optical_depth", dust: "dust" });
+  const upperMap = byTime(upper, Object.fromEntries(UPPER_HOURLY.map((v) => [v, v])));
   return h.time.map((t, i) => {
     const ms = t * 1000;
     const a = airMap.get(ms) || {};
+    const u = upperMap.get(ms);
     return {
       t: ms,
       cloud: h.cloud_cover?.[i] ?? null,
@@ -244,14 +250,14 @@ export function hoursFrom(forecast, air = null) {
       jet: h.wind_speed_250hPa?.[i] ?? null,
       aod: a.aod ?? null,
       dust: a.dust ?? null,
-      arcsec: seeingArcsec({
+      arcsec: !u ? null : seeingArcsec({
         profile: PL_LEVELS.map((p) => ({
           p,
-          t: h[`temperature_${p}hPa`]?.[i] ?? null,
-          ws: h[`wind_speed_${p}hPa`]?.[i] ?? null,
-          wd: h[`wind_direction_${p}hPa`]?.[i] ?? null,
+          t: u[`temperature_${p}hPa`],
+          ws: u[`wind_speed_${p}hPa`],
+          wd: u[`wind_direction_${p}hPa`],
         })),
-        ps: h.surface_pressure?.[i] ?? null,
+        ps: u.surface_pressure,
         t2m: h.temperature_2m?.[i] ?? null,
         elev: forecast.elevation ?? 0,
         wind10: h.wind_speed_10m?.[i] ?? null,
