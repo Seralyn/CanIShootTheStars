@@ -52,6 +52,86 @@ export function seeingFromJet(kmh) {
   return { level: l, word, label: word[0].toUpperCase() + word.slice(1), key: LEVEL_STATUS[l], jet: kmh, jetKt: kmh / KMH_PER_KT };
 }
 
+/* ---------- seeing in arcseconds (Dewan optical-turbulence model) ---------- */
+
+// Pressure levels used for the vertical profile (≈1.5 km to ≈20 km).
+export const PL_LEVELS = [850, 700, 600, 500, 400, 300, 250, 200, 150, 100, 70, 50];
+const PL_VARS = PL_LEVELS.flatMap((p) => [`temperature_${p}hPa`, `wind_speed_${p}hPa`, `wind_direction_${p}hPa`]);
+
+// Calibration. Model levels are 1–2 km apart, so they smooth away the sharp
+// wind shear that makes turbulence; SHEAR_GAIN restores it, and FREE_SCALE
+// sets a calm free atmosphere (light jet) to ≈0.45″, a typical measured value.
+const SHEAR_GAIN = 4.5;
+const FREE_SCALE = 0.223;
+// Turbulence the model can't see at all: the boundary layer near the ground,
+// the biggest single contributor at most amateur sites. Integrated Cn² in
+// m^(1/3); 9e-13 alone ≈ 1.2″. It grows with near-surface wind.
+const GROUND_CN2 = 9e-13;
+const GROUND_WIND_REF = 8; // m/s at which the ground term doubles
+
+/** Seeing FWHM (″, at 500 nm, zenith) from an integrated Cn² (m^(1/3)). */
+export const cn2ToArcsec = (j) => 1.99e7 * Math.pow(j, 0.6);
+
+/**
+ * Free-atmosphere integrated Cn² from a model profile, after Dewan et al. (1993),
+ * calibrated for coarse model levels (SHEAR_GAIN, FREE_SCALE above):
+ *   Cn² = 2.8 · M² · L0^(4/3),  M = 79e-6 · P/T² · dθ/dz,
+ *   L0^(4/3) = 0.1^(4/3) · 10^Y,  Y = 1.64 + 42·S (troposphere) or 0.506 + 50·S (stratosphere),
+ * where S is the vertical shear of the horizontal wind (s⁻¹).
+ * levels: [{ p hPa, t °C, ws km/h, wd °, z m }] ordered bottom → top.
+ */
+export function dewanCn2(levels) {
+  let j = 0;
+  for (let i = 0; i < levels.length - 1; i++) {
+    const a = levels[i], b = levels[i + 1];
+    const dz = b.z - a.z;
+    if (!(dz > 0)) continue;
+    const ta = a.t + 273.15, tb = b.t + 273.15;
+    const tha = ta * Math.pow(1000 / a.p, 0.286), thb = tb * Math.pow(1000 / b.p, 0.286);
+    const dthdz = (thb - tha) / dz;
+    const pm = Math.sqrt(a.p * b.p), tm = (ta + tb) / 2;
+    const m = 79e-6 * (pm / (tm * tm)) * dthdz;
+    const uv = (x) => {
+      const r = (x.wd * Math.PI) / 180, v = x.ws / 3.6;
+      return [-v * Math.sin(r), -v * Math.cos(r)];
+    };
+    const [ua, va] = uv(a), [ub, vb] = uv(b);
+    const shear = (SHEAR_GAIN * Math.hypot(ub - ua, vb - va)) / dz;
+    const lapse = ((ta - tb) / dz) * 1000; // K/km
+    const strat = pm < 400 && lapse < 2;
+    const y = Math.min(4, (strat ? 0.506 + 50 * shear : 1.64 + 42 * shear));
+    const l043 = Math.pow(0.1, 4 / 3) * Math.pow(10, y);
+    j += 2.8 * m * m * l043 * dz;
+  }
+  return FREE_SCALE * j;
+}
+
+/**
+ * Estimated seeing (″) for one hour. Needs the pressure-level profile,
+ * surface pressure, 2 m temperature, site elevation and 10 m wind.
+ * Returns null when the profile is incomplete.
+ */
+export function seeingArcsec({ profile, ps, t2m, elev, wind10 }) {
+  if (!profile || ps == null || t2m == null) return null;
+  // Heights from the hypsometric equation, starting at the ground.
+  const R = 287.05, g = 9.80665;
+  const lv = [];
+  let zPrev = elev ?? 0, pPrev = ps, tPrev = t2m;
+  for (const x of profile) {
+    if (x.t == null || x.ws == null || x.wd == null) return null;
+    if (x.p >= ps - 25) continue; // level below or at the ground
+    const tm = (tPrev + x.t) / 2 + 273.15;
+    const z = zPrev + ((R * tm) / g) * Math.log(pPrev / x.p);
+    lv.push({ ...x, z });
+    zPrev = z; pPrev = x.p; tPrev = x.t;
+  }
+  if (lv.length < 6) return null;
+  const free = dewanCn2(lv);
+  const w = (wind10 ?? 0) / 3.6;
+  const ground = GROUND_CN2 * (1 + (w / GROUND_WIND_REF) ** 2);
+  return cn2ToArcsec(free + ground);
+}
+
 /* ---------- transparency (aerosol optical depth at 550 nm, CAMS) ---------- */
 
 const TRANSP_LABELS = ["Excellent", "Good", "Hazy", "Poor", "Very poor"];
@@ -109,11 +189,11 @@ export function byTime(block, fields) {
   return map;
 }
 
-export const FORECAST_HOURLY = [
+export const FORECAST_HOURLY = [...new Set([
   "cloud_cover", "cloud_cover_low", "cloud_cover_mid", "cloud_cover_high",
   "temperature_2m", "dew_point_2m", "relative_humidity_2m", "wind_speed_10m", "wind_gusts_10m",
-  "wind_speed_250hPa",
-];
+  "wind_speed_250hPa", "surface_pressure", ...PL_VARS,
+])];
 export const AIR_HOURLY = ["aerosol_optical_depth", "dust"];
 
 /** Build hour rows from an Open-Meteo forecast (and optional air-quality) response. */
@@ -137,6 +217,18 @@ export function hoursFrom(forecast, air = null) {
       jet: h.wind_speed_250hPa?.[i] ?? null,
       aod: a.aod ?? null,
       dust: a.dust ?? null,
+      arcsec: seeingArcsec({
+        profile: PL_LEVELS.map((p) => ({
+          p,
+          t: h[`temperature_${p}hPa`]?.[i] ?? null,
+          ws: h[`wind_speed_${p}hPa`]?.[i] ?? null,
+          wd: h[`wind_direction_${p}hPa`]?.[i] ?? null,
+        })),
+        ps: h.surface_pressure?.[i] ?? null,
+        t2m: h.temperature_2m?.[i] ?? null,
+        elev: forecast.elevation ?? 0,
+        wind10: h.wind_speed_10m?.[i] ?? null,
+      }),
     };
   });
 }
@@ -160,6 +252,9 @@ export function summarizeNight(n, hours) {
   const aods = vals("aod");
   const dusts = vals("dust");
   const jetMax = jets.length ? Math.max(...jets) : null;
+  const arcs = inWin.filter((h) => h.arcsec != null);
+  const sorted = arcs.map((h) => h.arcsec).sort((x, y) => x - y);
+  const arcsecBest = arcs.length ? arcs.reduce((b, h) => (h.arcsec < b.arcsec ? h : b)) : null;
   return {
     window: win,
     windowKind: n.dark ? "dark" : n.night ? "night" : "none",
@@ -175,6 +270,9 @@ export function summarizeNight(n, hours) {
     jetMax,
     // Night seeing is judged on the worst (fastest) jet during the window.
     seeing: seeingFromJet(jetMax),
+    // Typical (median) estimated seeing during the window, and the best hour.
+    arcsecMedian: sorted.length ? sorted[Math.floor(sorted.length / 2)] : null,
+    arcsecBest: arcsecBest ? { t: arcsecBest.t, arcsec: arcsecBest.arcsec } : null,
     transp: transparency(aods.length >= inWin.length * 0.6 ? mean(aods) : null, dusts.length ? Math.max(...dusts) : null),
   };
 }

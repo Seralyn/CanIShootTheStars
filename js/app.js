@@ -365,7 +365,10 @@ function renderDetail() {
       ${fact("⏱", "Best window", esc(bestText(n)), n.best || !n.dark ? "" : `needs ≥ 1 h under ${CLEAR_MAX}% cloud`, n.best ? (n.best.moonFree ? "good" : "warning") : "critical")}
       ${fact("🎲", "Forecast confidence", n.conf ? esc(confText(n.conf)) : "Only one model available",
         n.conf ? Object.entries(n.modelAvgs).map(([k, val]) => `${esc(k)} ${Math.round(val)}%`).join(" · ") : "", n.conf?.key)}
-      ${fact("👁", "Seeing (est.)", n.seeing ? n.seeing.label : "—", n.seeing ? `jet stream up to ${Math.round(n.seeing.jetKt)} kt (${Math.round(n.seeing.jet)} km/h)` : "", n.seeing?.key)}
+      ${fact("👁", "Seeing (est.)",
+        n.seeing ? `${n.seeing.label}${n.arcsecMedian != null ? ` · ≈${n.arcsecMedian.toFixed(1)}″` : ""}` : "—",
+        [n.arcsecBest ? `best ≈${n.arcsecBest.arcsec.toFixed(1)}″ around ${fmtTime(n.arcsecBest.t)}` : "",
+         n.seeing ? `jet stream up to ${Math.round(n.seeing.jetKt)} kt` : ""].filter(Boolean).join(" · "), n.seeing?.key)}
       ${fact("🌫️", "Transparency", n.transp ? n.transp.label : state.air ? "No data yet" : "Unavailable",
         n.transp ? `aerosol depth ${n.transp.aod.toFixed(2)}${n.transp.dusty ? ` · Saharan dust up to ${Math.round(n.transp.dustMax)} µg/m³` : ""}`
           : state.air ? "dust & haze forecast covers ~5 days" : "air-quality service didn’t respond", n.transp?.key)}
@@ -409,6 +412,7 @@ function renderDetail() {
           `${h.temp.toFixed(1)}°C, dew point ${h.dew.toFixed(1)}°C, RH ${h.rh}%, wind ${Math.round(h.wind)} km/h` +
           (h.gust != null ? `, gusts ${Math.round(h.gust)} km/h` : "") +
           `, moon ${malt > 0 ? `up (${Math.round(malt)}°)` : "down"}` +
+          (h.arcsec != null ? `, estimated seeing ${h.arcsec.toFixed(1)}″` : "") +
           (h.jet != null ? `, jet stream ${Math.round(h.jet / KMH_PER_KT)} kt (${Math.round(h.jet)} km/h)` : "") +
           `, dew risk ${DEW_WORDS[dewLevel(h.temp, h.dew, h.rh) ?? 0]}` +
           (h.aod != null ? `, aerosol depth ${h.aod.toFixed(2)}` : "") +
@@ -430,7 +434,7 @@ function renderDetail() {
           <span class="h-dew ${dewWarn ? "warn" : ""}">${dewWarn ? "💧 " : ""}${h.rh}%<small>Δ${spread.toFixed(1)}°</small></span>
           <span class="h-wind">${Math.round(h.wind)}<small>km/h${h.gust != null ? ` · g${Math.round(h.gust)}` : ""}</small></span>
           <span class="h-sky">
-            ${sv ? `<span data-status="${sv.key}"><span class="dot" aria-hidden="true"></span>${sv.label}<small>jet ${Math.round(h.jet / KMH_PER_KT)} kt</small></span>` : ""}
+            ${sv ? `<span data-status="${sv.key}"><span class="dot" aria-hidden="true"></span>${sv.label}${h.arcsec != null ? ` <b class="arcsec">≈${h.arcsec.toFixed(1)}″</b>` : ""}<small>jet ${Math.round(h.jet / KMH_PER_KT)} kt</small></span>` : ""}
             ${tv ? `<span data-status="${tv.key}"><span class="dot" aria-hidden="true"></span>${tv.label}<small>AOD ${h.aod.toFixed(2)}</small></span>` : `<span class="muted small">no haze data</span>`}
           </span>
         </li>`;

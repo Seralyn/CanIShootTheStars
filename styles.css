@@ -292,7 +292,7 @@ button.stat { border: 0; text-align: left; cursor: pointer; font: inherit; color
 
 .hours-head, .hour {
   display: grid; align-items: center; gap: 12px;
-  grid-template-columns: 4.2rem minmax(120px, 1.2fr) minmax(140px, 1.2fr) 4.2rem 4.6rem 4.6rem 7.5rem;
+  grid-template-columns: 4.2rem minmax(110px, 1.1fr) minmax(130px, 1.1fr) 4.2rem 4.6rem 4.6rem 9.5rem;
 }
 .hours-head {
   font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-3);
@@ -320,6 +320,7 @@ button.stat { border: 0; text-align: left; cursor: pointer; font: inherit; color
 .h-sky { display: flex; flex-direction: column; gap: 3px; font-size: 0.78rem; }
 .h-sky > span[data-status] { display: inline-flex; align-items: center; gap: 5px; }
 .h-sky small { display: inline !important; margin-left: 2px; }
+.arcsec { font-weight: 700; font-variant-numeric: tabular-nums; margin-left: 2px; }
 .bar.low > span { background: var(--low); }
 .bar.mid > span { background: var(--mid); }
 .bar.high > span { background: var(--high); }

@@ -85,6 +85,7 @@ function hourEntry(h) {
   return {
     time: iso(h.t),
     seeing: seeing?.word,
+    seeingArcsec: r1(h.arcsec),
     jetStreamKt: r0(h.jet == null ? null : h.jet / KMH_PER_KT),
     aod: r2(h.aod),
     cloudCoverPct: r0(h.cloud),
@@ -153,6 +154,9 @@ async function conditions(url) {
       sunset: isoMinute(n.night.start),
       sunrise: isoMinute(n.night.end),
       seeingLevel: s.seeing?.level,
+      seeingArcsec: r1(s.arcsecMedian),                 // median estimated seeing during the window
+      seeingArcsecBest: r1(s.arcsecBest?.arcsec),
+      seeingArcsecBestTime: s.arcsecBest ? iso(s.arcsecBest.t) : null,
       jetStreamMaxKt: r0(s.jetMax == null ? null : s.jetMax / KMH_PER_KT),
       dewRisk: s.dewMaxLevel == null ? null : DEW_WORDS[s.dewMaxLevel],
       moonIlluminationPct: r0(n.moon.fraction * 100),
