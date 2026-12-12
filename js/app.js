@@ -1,6 +1,6 @@
 import { describeNight, moonAltitude } from "./astro.js";
 import {
-  verdict, seeingFromJet, transparency, dewLevel, dewWarning, DEW_WORDS,
+  verdict, seeingEstimate, transparency, dewLevel, dewWarning, DEW_WORDS,
   byTime, hoursFrom, summarizeNight, FORECAST_HOURLY, AIR_HOURLY, KMH_PER_KT,
 } from "./conditions.js";
 import {
@@ -321,7 +321,7 @@ function renderDays() {
         n.maxWind >= 30 ? `<span title="Gusty: up to ${Math.round(n.maxWind)} km/h">💨</span>` : "",
         n.moon.fraction > 0.5 && n.moonDarkShare > 0.5 ? `<span title="Bright moon up for most of the dark hours">🌝</span>` : "",
         n.transp && n.transp.level >= 2 ? `<span title="Transparency: ${n.transp.label.toLowerCase()} (aerosol depth ${n.transp.aod.toFixed(2)}${n.transp.dusty ? ", Saharan dust" : ""})">🌫️</span>` : "",
-        n.seeing?.level >= 4 ? `<span title="Terrible seeing likely: jet stream up to ${Math.round(n.seeing.jetKt)} kt (${Math.round(n.seeing.jet)} km/h)">🌀</span>` : "",
+        n.seeing?.level >= 4 ? `<span title="Terrible seeing likely: ${n.seeing.arcsec != null ? `≈${n.seeing.arcsec.toFixed(1)}″` : ""}${n.jetMax != null ? `, jet stream up to ${Math.round(n.jetMax / KMH_PER_KT)} kt` : ""}">🌀</span>` : "",
         n.core ? `<span title="Milky Way core up ${coreText(n)}">🌌</span>` : "",
       ].join("");
       return `
@@ -368,7 +368,8 @@ function renderDetail() {
       ${fact("👁", "Seeing (est.)",
         n.seeing ? `${n.seeing.label}${n.arcsecMedian != null ? ` · ≈${n.arcsecMedian.toFixed(1)}″` : ""}` : "—",
         [n.arcsecBest ? `best ≈${n.arcsecBest.arcsec.toFixed(1)}″ around ${fmtTime(n.arcsecBest.t)}` : "",
-         n.seeing ? `jet stream up to ${Math.round(n.seeing.jetKt)} kt` : ""].filter(Boolean).join(" · "), n.seeing?.key)}
+         n.jetMax != null ? `jet stream up to ${Math.round(n.jetMax / KMH_PER_KT)} kt` : "",
+         n.seeing?.basis === "jetStream" ? "judged on jet stream only" : ""].filter(Boolean).join(" · "), n.seeing?.key)}
       ${fact("🌫️", "Transparency", n.transp ? n.transp.label : state.air ? "No data yet" : "Unavailable",
         n.transp ? `aerosol depth ${n.transp.aod.toFixed(2)}${n.transp.dusty ? ` · Saharan dust up to ${Math.round(n.transp.dustMax)} µg/m³` : ""}`
           : state.air ? "dust & haze forecast covers ~5 days" : "air-quality service didn’t respond", n.transp?.key)}
@@ -405,7 +406,7 @@ function renderDetail() {
         const spread = h.temp - h.dew;
         const dewWarn = dewWarning(h);
         const inBest = n.best && h.t >= n.best.start - HOUR / 2 && h.t < n.best.end;
-        const sv = seeingFromJet(h.jet);
+        const sv = seeingEstimate(h.arcsec, h.jet);
         const tv = transparency(h.aod, h.dust);
         const modelTip = h.modelMin != null ? `; models ${Object.entries(h.models).filter(([, x]) => x != null).map(([k, x]) => `${k} ${x}%`).join(", ")}` : "";
         const tip = `${fmtTime(h.t)} — total ${h.cloud}% (low ${h.low}%, mid ${h.mid}%, high ${h.high}%)${modelTip}, ` +

@@ -69,9 +69,13 @@ added; breaking changes would go to `/api/v2/` with v1 kept for at least 12 mont
 
 | Endpoint | What |
 |---|---|
-| `GET /api/v1/conditions?lat=41.39&lon=2.17` | Now, hourly (≈48 h back to 96 h ahead) and nightly conditions |
+| `GET /api/v1/conditions?lat=41.39&lon=2.17` | Now, hourly (≈48 h back to 84 h ahead) and nightly conditions |
 | `GET /api/v1/places?q=barcel` | Place search (Open-Meteo geocoding) |
 | `GET /api/v1/whereami` | Approximate location of the caller's IP (Netlify geo; never cached) |
+
+The seeing word comes from the arcsecond estimate (≤1.4″ great, ≤1.8″ good, ≤2.5″ alright,
+≤3.5″ not good, worse terrible); `seeingBasis` says `"arcsec"`, or `"jetStream"` when the
+estimate is missing and the jet-stream bins (≤25/40/60/80 kt) were used instead.
 
 All judgements (seeing word, the 0–4 `levels`, dew risk, night averages) come from
 `js/conditions.js`, the same module the page uses, so the feed and the page always agree.

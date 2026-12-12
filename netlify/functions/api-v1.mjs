@@ -16,13 +16,13 @@
 
 import {
   DEW_WORDS, KMH_PER_KT, FORECAST_HOURLY, AIR_HOURLY,
-  cloudLevel, jetLevel, aodLevel, dewLevel, seeingFromJet, hoursFrom, summarizeNight,
+  cloudLevel, jetLevel, aodLevel, dewLevel, seeingEstimate, hoursFrom, summarizeNight,
 } from "../../js/conditions.js";
 import { describeNight } from "../../js/astro.js";
 
 const HOUR = 3600 * 1000;
 const PAST_H = 48;
-const AHEAD_H = 96;            // ≥ 72 h required; 96 keeps the answer well under 60 KB
+const AHEAD_H = 84;            // ≥ 72 h required; 84 keeps the answer under 60 KB
 const NIGHTS = 7;
 const UPSTREAM_TIMEOUT = 8000;
 const SITE = "https://canishootthestars.netlify.app";
@@ -80,11 +80,12 @@ function parseCoord(v, max) {
 /* ---------- /api/v1/conditions ---------- */
 
 function hourEntry(h) {
-  const seeing = seeingFromJet(h.jet);
+  const seeing = seeingEstimate(h.arcsec, h.jet);
   const dl = dewLevel(h.temp, h.dew, h.rh);
   return {
     time: iso(h.t),
     seeing: seeing?.word,
+    seeingBasis: seeing?.basis,          // "arcsec" (from seeingArcsec) or "jetStream" (fallback)
     seeingArcsec: r1(h.arcsec),
     jetStreamKt: r0(h.jet == null ? null : h.jet / KMH_PER_KT),
     aod: r2(h.aod),
@@ -148,6 +149,7 @@ async function conditions(url) {
       darkEnd: n.dark ? isoMinute(n.dark.end) : null,
       cloudCoverPct: r0(s.avg),
       seeing: s.seeing?.word,
+      seeingBasis: s.seeing?.basis,
       level: cloudLevel(s.avg),
       // Additions beyond the original brief (v1 only ever adds fields):
       averagedOver: s.windowKind,                     // "dark" (astro darkness) or "night" (sunset→sunrise)

@@ -38,18 +38,42 @@ export function verdict(pct) {
   return l == null ? { key: "none", icon: "—", label: "No data", level: null } : { ...VERDICTS[l], level: l };
 }
 
-/* ---------- seeing (estimated from the 250 hPa jet stream) ---------- */
+/* ---------- seeing words ---------- */
 
 // Knots: ≤25 great, ≤40 good, ≤60 alright, ≤80 not good, >80 terrible.
 // Fast upper-level winds mean turbulence; ~30 m/s (58 kt) is the usual
 // "seeing turns poor" rule of thumb.
 export const jetLevel = (kmh) => (kmh == null ? null : level(kmh / KMH_PER_KT, [25, 40, 60, 80]));
 
+function seeingResult(l, basis, arcsec, kmh) {
+  const word = SEEING_WORDS[l];
+  return {
+    level: l, word, label: word[0].toUpperCase() + word.slice(1), key: LEVEL_STATUS[l],
+    basis, arcsec: arcsec ?? null,
+    jet: kmh ?? null, jetKt: kmh == null ? null : kmh / KMH_PER_KT,
+  };
+}
+
+/** Seeing judged on jet-stream speed alone (fallback when there's no arcsec estimate). */
 export function seeingFromJet(kmh) {
   const l = jetLevel(kmh);
-  if (l == null) return null;
-  const word = SEEING_WORDS[l];
-  return { level: l, word, label: word[0].toUpperCase() + word.slice(1), key: LEVEL_STATUS[l], jet: kmh, jetKt: kmh / KMH_PER_KT };
+  return l == null ? null : seeingResult(l, "jetStream", null, kmh);
+}
+
+// Arcseconds: ≤1.4 great, ≤1.8 good, ≤2.5 alright, ≤3.5 not good, >3.5 terrible.
+// The estimate never goes below ≈1.2″ (ground-layer floor), so "great" means
+// as good as a typical backyard gets.
+export const arcsecLevel = (a) => level(a, [1.4, 1.8, 2.5, 3.5]);
+
+/**
+ * THE seeing word the site shows (and the feed sends). Based on the arcsecond
+ * estimate when there is one (basis "arcsec"); otherwise falls back to the
+ * jet-stream bins (basis "jetStream").
+ */
+export function seeingEstimate(arcsec, jetKmh) {
+  const l = arcsecLevel(arcsec);
+  if (l != null) return seeingResult(l, "arcsec", arcsec, jetKmh);
+  return seeingFromJet(jetKmh);
 }
 
 /* ---------- seeing in arcseconds (Dewan optical-turbulence model) ---------- */
@@ -271,9 +295,9 @@ export function summarizeNight(n, hours) {
     dewMaxLevel: inWin.length ? Math.max(...inWin.map((h) => dewLevel(h.temp, h.dew, h.rh) ?? 0)) : null,
     maxWind: inWin.length ? Math.max(...inWin.map((h) => h.gust ?? h.wind ?? 0)) : null,
     jetMax,
-    // Night seeing is judged on the worst (fastest) jet during the window.
-    seeing: seeingFromJet(jetMax),
-    // Typical (median) estimated seeing during the window, and the best hour.
+    // Night seeing word: the typical (median) arcsec estimate over the window;
+    // falls back to the fastest jet when there's no estimate.
+    seeing: seeingEstimate(sorted.length ? sorted[Math.floor(sorted.length / 2)] : null, jetMax),
     arcsecMedian: sorted.length ? sorted[Math.floor(sorted.length / 2)] : null,
     arcsecBest: arcsecBest ? { t: arcsecBest.t, arcsec: arcsecBest.arcsec } : null,
     transp: transparency(aods.length >= inWin.length * 0.6 ? mean(aods) : null, dusts.length ? Math.max(...dusts) : null),
