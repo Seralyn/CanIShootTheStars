@@ -61,8 +61,11 @@ const PL_VARS = PL_LEVELS.flatMap((p) => [`temperature_${p}hPa`, `wind_speed_${p
 // Calibration. Model levels are 1–2 km apart, so they smooth away the sharp
 // wind shear that makes turbulence; SHEAR_GAIN restores it, and FREE_SCALE
 // sets a calm free atmosphere (light jet) to ≈0.45″, a typical measured value.
-const SHEAR_GAIN = 4.5;
-const FREE_SCALE = 0.223;
+const SHEAR_GAIN = 3;
+const FREE_SCALE = 0.256;
+// Outer scale cap: free-atmosphere eddies rarely exceed ~15–20 m; without a
+// cap a single strongly sheared layer can produce absurd (10″+) values.
+const Y_MAX = 3;
 // Turbulence the model can't see at all: the boundary layer near the ground,
 // the biggest single contributor at most amateur sites. Integrated Cn² in
 // m^(1/3); 9e-13 alone ≈ 1.2″. It grows with near-surface wind.
@@ -99,7 +102,7 @@ export function dewanCn2(levels) {
     const shear = (SHEAR_GAIN * Math.hypot(ub - ua, vb - va)) / dz;
     const lapse = ((ta - tb) / dz) * 1000; // K/km
     const strat = pm < 400 && lapse < 2;
-    const y = Math.min(4, (strat ? 0.506 + 50 * shear : 1.64 + 42 * shear));
+    const y = Math.min(Y_MAX, strat ? 0.506 + 50 * shear : 1.64 + 42 * shear);
     const l043 = Math.pow(0.1, 4 / 3) * Math.pow(10, y);
     j += 2.8 * m * m * l043 * dz;
   }
