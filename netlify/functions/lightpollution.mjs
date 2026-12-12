@@ -85,7 +85,7 @@ export default async (req) => {
   return json(200, body, {
     "Cache-Control": "public, max-age=86400",
     "Netlify-CDN-Cache-Control": complete
-      ? "public, durable, s-maxage=2592000, stale-while-revalidate=86400"
+      ? "public, durable, s-maxage=2592000" // no stale-while-revalidate: see api-v1.mjs
       : "public, s-maxage=600",
     "Netlify-Vary": "query=lat|lng",
   });
