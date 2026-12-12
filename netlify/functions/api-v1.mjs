@@ -182,7 +182,9 @@ async function conditions(url) {
     nights,
   }, upper && air ? {
     "Cache-Control": "public, max-age=600",
-    "Netlify-CDN-Cache-Control": "public, durable, max-age=1800, stale-while-revalidate=1800",
+    // No stale-while-revalidate: Netlify's cache was seen serving an expired
+    // answer for a *different* lat/lon while revalidating a new one.
+    "Netlify-CDN-Cache-Control": "public, durable, max-age=1800",
     "Netlify-Vary": "query=lat|lon",
   } : {
     // Partial answer (profile or air quality missing): cache briefly so a retry fills it in.
