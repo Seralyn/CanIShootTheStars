@@ -38,6 +38,70 @@ export function verdict(pct) {
   return l == null ? { key: "none", icon: "—", label: "No data", level: null } : { ...VERDICTS[l], level: l };
 }
 
+/* ---------- cloud right now, blended from independent models ---------- */
+
+export const MODELS = [
+  { id: "ecmwf_ifs025", name: "ECMWF" },
+  { id: "gfs_seamless", name: "GFS" },
+  { id: "icon_seamless", name: "ICON" },
+  { id: "meteofrance_seamless", name: "Météo-France" },
+];
+export const MODEL_HOURLY = ["cloud_cover", "cloud_cover_low", "cloud_cover_mid", "cloud_cover_high"];
+/** Models further apart than this (percentage points) are "split". */
+export const SPLIT_SPREAD = 40;
+
+const median = (xs) => {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b), m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+};
+
+/** Value of an hourly series at `ms`, interpolated between the hours either side. */
+function valueAt(time, series, ms) {
+  if (!series) return null;
+  const i = time.findLastIndex((t) => t * 1000 <= ms);
+  if (i < 0) return null;
+  const a = series[i] ?? null, b = series[i + 1] ?? null;
+  const f = (ms - time[i] * 1000) / HOUR;
+  if (f >= 1) return null; // `ms` is past the end of the data
+  return a == null || b == null ? a : a + (b - a) * f;
+}
+
+/**
+ * Cloud cover at `ms`: the median of the models, so one model that is out of
+ * step can't set the number. `block` is an Open-Meteo response for MODELS and
+ * MODEL_HOURLY. With fewer than two models it returns `fallbackPct` alone.
+ *
+ * `thin` means the cloud is nearly all in the high layer, which is usually
+ * wispy cirrus. It is a hint from cloud height: no model value here measures
+ * how thick the cloud is.
+ */
+export function cloudNow(block, ms, fallbackPct = null) {
+  const time = block?.hourly?.time || [];
+  const rows = MODELS.map(({ id, name }) => {
+    const [pct, low, mid, high] = MODEL_HOURLY.map((v) => valueAt(time, block?.hourly?.[`${v}_${id}`], ms));
+    return { name, pct, low, mid, high };
+  }).filter((r) => r.pct != null);
+  if (rows.length < 2) return { pct: fallbackPct, min: null, max: null, split: false, thin: false, models: rows.length };
+
+  const pcts = rows.map((r) => r.pct);
+  const pct = median(pcts), min = Math.min(...pcts), max = Math.max(...pcts);
+  const layered = rows.filter((r) => r.low != null && r.mid != null && r.high != null);
+  const thin = pct > 20 && layered.length >= 2 &&
+    median(layered.map((r) => r.high)) > 20 &&
+    median(layered.map((r) => Math.max(r.low, r.mid))) <= 10;
+  return { pct, min, max, split: max - min > SPLIT_SPREAD, thin, models: rows.length };
+}
+
+/** Verdict for "right now": "go shoot" needs several models that roughly agree. */
+export function verdictNow(c) {
+  const v = verdict(c.pct);
+  const unsure = c.split || c.models < 2;
+  if (unsure && v.level != null && v.level <= 1) return { ...v, key: "warning", icon: "◐", label: "Maybe clear — check the sky" };
+  if (c.thin && v.level === 4) return { ...v, key: "serious", icon: "☁", label: "Overcast, but likely thin" };
+  return v;
+}
+
 /* ---------- seeing words ---------- */
 
 // Knots: ≤25 great, ≤40 good, ≤60 alright, ≤80 not good, >80 terrible.

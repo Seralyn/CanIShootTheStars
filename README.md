@@ -5,7 +5,10 @@ then a night-by-night forecast you can tap into for an hour-by-hour breakdown.
 
 ## Features
 
-- **Current cloud cover** as a huge number, with a clear go / maybe / skip verdict
+- **Current cloud cover** as a huge number, with a clear go / maybe / skip verdict. It is the median of
+  four weather models; when they are split the range is shown and the page never says "go shoot".
+  Cloud that is nearly all in the high layer is labelled as likely thin (a hint from height, not a
+  measurement of thickness)
 - **Nightly average** cloud cover, computed over *astronomical darkness* (sun below −18°);
   falls back to sunset→sunrise where full darkness never arrives (high-latitude summer)
 - **Hourly breakdown** per night: total cloud + low / mid / high layers, moon altitude,
@@ -79,4 +82,8 @@ estimate is missing and the jet-stream bins (≤25/40/60/80 kt) were used instea
 
 All judgements (seeing word, the 0–4 `levels`, dew risk, night averages) come from
 `js/conditions.js`, the same module the page uses, so the feed and the page always agree.
+`now` also carries the page's blended number: `cloudBlendPct`, `cloudBlendMinPct`, `cloudBlendMaxPct`,
+`cloudModelsSplit`, `cloudLikelyThin` and `cloudBlendLevel` (0–4). They are absent when fewer than two
+models answered. `cloudCoverPct` keeps its original meaning, Open-Meteo's automatic model pick.
+
 Set `OPEN_METEO_API_KEY` in Netlify to switch the feed to Open-Meteo's commercial hosts.
