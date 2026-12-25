@@ -1,6 +1,7 @@
 import { describeNight, moonAltitude } from "./astro.js";
 import {
-  verdict, seeingEstimate, transparency, dewLevel, dewWarning, DEW_WORDS,
+  MODELS, MODEL_HOURLY, SPLIT_SPREAD, cloudNow, verdictNow, verdict,
+  seeingEstimate, transparency, dewLevel, dewWarning, DEW_WORDS,
   byTime, hoursFrom, summarizeNight, FORECAST_HOURLY, UPPER_HOURLY, AIR_HOURLY, KMH_PER_KT,
 } from "./conditions.js";
 import {
@@ -126,16 +127,9 @@ function fetchUpper({ lat, lon }) {
 }
 
 // Independent weather models, to show how much the forecast can be trusted.
-const MODELS = [
-  { id: "ecmwf_ifs025", name: "ECMWF" },
-  { id: "gfs_seamless", name: "GFS" },
-  { id: "icon_seamless", name: "ICON" },
-  { id: "meteofrance_seamless", name: "Météo-France" },
-];
-
 function fetchModels({ lat, lon }) {
   return getJSON(
-    `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=cloud_cover` +
+    `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=${MODEL_HOURLY.join(",")}` +
     `&models=${MODELS.map((m) => m.id).join(",")}&timezone=auto&timeformat=unixtime` +
     `&past_days=1&forecast_days=${FORECAST_DAYS}`, 15000);
 }
@@ -172,7 +166,7 @@ function confidence(modelAvgs) {
   if (vals.length < 2) return null;
   const lo = Math.min(...vals), hi = Math.max(...vals), spread = hi - lo;
   if (spread <= 20) return { key: "good", label: "Models agree", lo, hi, spread };
-  if (spread <= 40) return { key: "warning", label: "Models differ", lo, hi, spread };
+  if (spread <= SPLIT_SPREAD) return { key: "warning", label: "Models differ", lo, hi, spread };
   return { key: "critical", label: "Models split", lo, hi, spread };
 }
 
@@ -255,12 +249,17 @@ function buildNights(data, hours) {
 
 function renderHero() {
   const { data, place, nights } = state;
-  const pct = data.current?.cloud_cover;
-  const v = verdict(pct);
+  const cloud = cloudNow(state.models, Date.now(), data.current?.cloud_cover ?? null);
+  const pct = cloud.pct;
+  const v = verdictNow(cloud);
   const hero = $("#hero");
   hero.dataset.status = v.key;
   $("#hero-value").textContent = pct == null ? "—" : Math.round(pct);
   $("#hero-verdict").innerHTML = `<span class="status-icon" aria-hidden="true">${v.icon}</span> ${esc(v.label)}`;
+  $("#hero-range").textContent = cloud.split
+    ? `Models split: ${Math.round(cloud.min)}–${Math.round(cloud.max)}%`
+    : pct != null && cloud.models < 2 ? "From one forecast only: couldn’t compare models" : "";
+  $("#hero-thin").textContent = cloud.thin ? "Likely thin, high cloud: the Moon and bright planets may show through" : "";
   $("#hero-place").textContent = place.name;
   $("#hero-source").textContent =
     place.source === "ip" ? "via your IP" :

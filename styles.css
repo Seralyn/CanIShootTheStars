@@ -115,6 +115,8 @@ button:disabled { opacity: 0.5; cursor: progress; }
 }
 .hero-verdict:empty { display: none; }
 .hero-verdict .status-icon { color: var(--status-c); }
+.hero-note { color: var(--text-2); font-size: 0.95rem; margin-top: 8px !important; }
+.hero-note:empty { display: none; }
 #hero-asof { margin-top: 8px; }
 body.loading .hero-number, body.loading .days, body.loading .hours { opacity: 0.5; transition: opacity .2s; }
 

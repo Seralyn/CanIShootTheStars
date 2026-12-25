@@ -16,7 +16,7 @@
 
 import {
   DEW_WORDS, KMH_PER_KT, FORECAST_HOURLY, UPPER_HOURLY, AIR_HOURLY,
-  cloudLevel, jetLevel, aodLevel, dewLevel, seeingEstimate, hoursFrom, summarizeNight,
+  MODELS, MODEL_HOURLY, cloudNow, cloudLevel, jetLevel, aodLevel, dewLevel, seeingEstimate, hoursFrom, summarizeNight,
 } from "../../js/conditions.js";
 import { describeNight } from "../../js/astro.js";
 
@@ -110,6 +110,20 @@ function hourEntry(h) {
   };
 }
 
+// The page's big "right now" number. New fields beside cloudCoverPct, which keeps
+// its v1 meaning (Open-Meteo's automatic model pick). Absent without ≥ 2 models.
+function blendEntry(c) {
+  if (c.pct == null) return {};
+  return {
+    cloudBlendPct: r0(c.pct),
+    cloudBlendMinPct: r0(c.min),
+    cloudBlendMaxPct: r0(c.max),
+    cloudModelsSplit: c.split,
+    cloudLikelyThin: c.thin,
+    cloudBlendLevel: cloudLevel(c.pct),
+  };
+}
+
 async function conditions(url) {
   const lat = parseCoord(url.searchParams.get("lat"), 90);
   const lon = parseCoord(url.searchParams.get("lon"), 180);
@@ -117,14 +131,16 @@ async function conditions(url) {
 
   const H = hosts();
   const common = `latitude=${lat}&longitude=${lon}&timezone=auto&timeformat=unixtime&past_days=2${H.key}`;
-  // Three calls in parallel: the light forecast (required), the upper-air
-  // profile for the arcsec seeing estimate, and air quality (both optional).
-  const [fc, up, aq] = await Promise.allSettled([
+  // Four calls in parallel: the light forecast (required), the upper-air profile
+  // for the arcsec seeing estimate, air quality and the model comparison (optional).
+  const [fc, up, aq, md] = await Promise.allSettled([
     upstream(`${H.forecast}?${common}&hourly=${FORECAST_HOURLY.join(",")}&daily=sunrise&forecast_days=${NIGHTS + 1}`),
     // Profile only as far as `hourly` reaches (4 days): keeps this heavy call fast.
     // Later nights fall back to jet-stream seeing (seeingBasis "jetStream").
     upstream(`${H.forecast}?${common}&hourly=${UPPER_HOURLY.join(",")}&forecast_days=4`),
     upstream(`${H.air}?${common}&hourly=${AIR_HOURLY.join(",")}&forecast_days=5`),
+    upstream(`${H.forecast}?latitude=${lat}&longitude=${lon}&timezone=auto&timeformat=unixtime${H.key}` +
+      `&hourly=${MODEL_HOURLY.join(",")}&models=${MODELS.map((m) => m.id).join(",")}&forecast_days=2`),
   ]);
   if (fc.status === "rejected") return fail(502, "upstream unavailable");
   const forecast = fc.value;
@@ -136,6 +152,7 @@ async function conditions(url) {
   const hours = hoursFrom(forecast, air, upper);
   // First hour at most 48 h old (so 47–48 h back), last at least 72 h ahead.
   const hourly = hours.filter((h) => h.t >= nowMs - PAST_H * HOUR && h.t <= thisHour + AHEAD_H * HOUR);
+  const models = md.status === "fulfilled" ? md.value : null;
   const nowRow = hours.find((h) => h.t === thisHour);
 
   const tz = forecast.timezone || "UTC";
@@ -177,17 +194,17 @@ async function conditions(url) {
     location: { lat, lon, elevationM: r0(forecast.elevation), timezone: tz },
     attribution: "Weather data by Open-Meteo.com (CC BY 4.0); air quality by CAMS",
     siteUrl: `${SITE}/?lat=${lat}&lon=${lon}`,
-    now: nowRow ? hourEntry(nowRow) : null,
+    now: nowRow ? { ...hourEntry(nowRow), ...blendEntry(cloudNow(models, nowMs)) } : null,
     hourly: hourly.map(hourEntry),
     nights,
-  }, upper && air ? {
+  }, upper && air && models ? {
     "Cache-Control": "public, max-age=600",
     // No stale-while-revalidate: Netlify's cache was seen serving an expired
     // answer for a *different* lat/lon while revalidating a new one.
     "Netlify-CDN-Cache-Control": "public, durable, max-age=1800",
     "Netlify-Vary": "query=lat|lon",
   } : {
-    // Partial answer (profile or air quality missing): cache briefly so a retry fills it in.
+    // Partial answer (profile, air quality or models missing): cache briefly so a retry fills it in.
     "Cache-Control": "public, max-age=120",
     "Netlify-CDN-Cache-Control": "public, max-age=300",
     "Netlify-Vary": "query=lat|lon",
