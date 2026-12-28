@@ -98,6 +98,68 @@ button.ghost[aria-pressed="true"] { border-color: var(--accent); }
 button:disabled { opacity: 0.5; cursor: progress; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+/* ---------- live sky behind the hero (js/sky.js) ---------- */
+.hero-sky {
+  position: absolute; inset: 0 0 auto; height: var(--sky-h, 560px); z-index: -1;
+  pointer-events: none; overflow: hidden;
+  background: linear-gradient(var(--sky-top, transparent), var(--sky-low, transparent));
+  -webkit-mask-image: linear-gradient(#000 62%, transparent);
+  mask-image: linear-gradient(#000 62%, transparent);
+}
+.hero-sky[hidden] { display: none; }
+.hero-sky[data-area="page"] { position: fixed; inset: 0; height: auto; -webkit-mask-image: none; mask-image: none; }
+.hero-sky canvas, .hero-stars { position: absolute; inset: 0; width: 100%; height: 100%; }
+.hero-stars {
+  background-size: 600px 420px;
+  background-image:
+    radial-gradient(1.7px 1.7px at 516px 302px, #fff, transparent),
+    radial-gradient(2.3px 2.3px at 475px 41px, #fff, transparent),
+    radial-gradient(1.3px 1.3px at 103px 144px, #fff, transparent),
+    radial-gradient(1.7px 1.7px at 493px 362px, #fff, transparent),
+    radial-gradient(1.3px 1.3px at 74px 37px, #fff, transparent),
+    radial-gradient(1.3px 1.3px at 325px 337px, #ffe9d0, transparent),
+    radial-gradient(2.3px 2.3px at 464px 151px, #fff, transparent),
+    radial-gradient(1.3px 1.3px at 403px 348px, #fff, transparent),
+    radial-gradient(2.3px 2.3px at 363px 17px, #fff, transparent),
+    radial-gradient(1.3px 1.3px at 480px 187px, #fff, transparent),
+    radial-gradient(1.3px 1.3px at 180px 318px, #ffe9d0, transparent),
+    radial-gradient(1.3px 1.3px at 127px 258px, #fff, transparent),
+    radial-gradient(1.3px 1.3px at 68px 117px, #fff, transparent),
+    radial-gradient(1.7px 1.7px at 302px 72px, #ffe9d0, transparent),
+    radial-gradient(1.3px 1.3px at 261px 209px, #fff, transparent),
+    radial-gradient(1.7px 1.7px at 408px 260px, #fff, transparent),
+    radial-gradient(1.3px 1.3px at 90px 91px, #fff, transparent),
+    radial-gradient(1.7px 1.7px at 467px 211px, #fff, transparent),
+    radial-gradient(1.3px 1.3px at 570px 148px, #fff, transparent),
+    radial-gradient(1.3px 1.3px at 148px 226px, #ffe9d0, transparent),
+    radial-gradient(2.3px 2.3px at 571px 148px, #cfe0ff, transparent),
+    radial-gradient(2.3px 2.3px at 433px 189px, #ffe9d0, transparent),
+    radial-gradient(1.7px 1.7px at 397px 124px, #cfe0ff, transparent),
+    radial-gradient(1.3px 1.3px at 162px 48px, #fff, transparent),
+    radial-gradient(1.3px 1.3px at 188px 83px, #fff, transparent),
+    radial-gradient(1.7px 1.7px at 245px 343px, #ffe9d0, transparent),
+    radial-gradient(1.7px 1.7px at 246px 12px, #ffe9d0, transparent),
+    radial-gradient(1.7px 1.7px at 504px 307px, #fff, transparent),
+    radial-gradient(1.3px 1.3px at 194px 140px, #ffe9d0, transparent),
+    radial-gradient(1.3px 1.3px at 296px 8px, #cfe0ff, transparent),
+    radial-gradient(1.3px 1.3px at 157px 220px, #ffe9d0, transparent),
+    radial-gradient(2.3px 2.3px at 555px 195px, #fff, transparent),
+    radial-gradient(1.3px 1.3px at 587px 169px, #cfe0ff, transparent),
+    radial-gradient(1.7px 1.7px at 136px 359px, #cfe0ff, transparent);
+}
+/* Shade behind the text, so it stays readable over bright cloud. */
+.hero-sky::after {
+  content: ""; position: absolute; inset: 0;
+  background: radial-gradient(ellipse 620px 80% at 50% 50%, rgb(8 12 26 / calc(0.36 + 0.2 * var(--scrim, 0))), rgb(8 12 26 / calc(0.08 + 0.24 * var(--scrim, 0))));
+}
+.hero-sky[data-area="page"]::after { background: rgb(8 12 26 / calc(0.38 + 0.14 * var(--scrim, 0))); }
+:root[data-red="on"] .hero-sky { display: none; }
+:root:not([data-red="on"]) .hero-sky:not([hidden]) ~ main :is(.hero, .hero-place) {
+  --text-2: #dbe3f5; text-shadow: 0 1px 10px rgb(6 10 22 / 0.65);
+}
+:root:not([data-red="on"]) .hero-sky[data-area="page"]:not([hidden]) ~ :is(main, .foot) { --text-2: #ccd6ee; }
+.hero-sky:not([hidden]) ~ main .hero-verdict { background: rgb(8 12 26 / 0.45); }
+
 /* ---------- hero ---------- */
 .hero { text-align: center; padding: 4px 0 0; }
 .hero p { margin: 0; }
@@ -368,3 +430,12 @@ button.stat { border: 0; text-align: left; cursor: pointer; font: inherit; color
   .hour small { display: inline; margin-left: 4px; }
   .h-time small { display: block; margin: 0; }
 }
+
+/* PREVIEW ONLY: sky comparison switcher (js/skylab.js). Remove before merging. */
+.skylab {
+  position: fixed; inset: auto 0 0; z-index: 60; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 14px;
+  padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--border);
+}
+.skylab label { display: flex; align-items: center; gap: 6px; font-size: 0.8rem; color: #ccd6ee; }
+.skylab select { background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; font-size: 1rem; }
+@media (max-width: 720px) { .skylab { display: grid; grid-template-columns: 1fr 1fr; } .skylab label { flex-direction: column; align-items: stretch; gap: 2px; } .skylab select { min-width: 0; } }

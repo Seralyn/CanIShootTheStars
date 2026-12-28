@@ -82,15 +82,17 @@ export function cloudNow(block, ms, fallbackPct = null) {
     const [pct, low, mid, high] = MODEL_HOURLY.map((v) => valueAt(time, block?.hourly?.[`${v}_${id}`], ms));
     return { name, pct, low, mid, high };
   }).filter((r) => r.pct != null);
-  if (rows.length < 2) return { pct: fallbackPct, min: null, max: null, split: false, thin: false, models: rows.length };
+  if (rows.length < 2) return { pct: fallbackPct, min: null, max: null, split: false, thin: false, thick: null, models: rows.length };
 
   const pcts = rows.map((r) => r.pct);
   const pct = median(pcts), min = Math.min(...pcts), max = Math.max(...pcts);
   const layered = rows.filter((r) => r.low != null && r.mid != null && r.high != null);
+  // Share covered by low and mid cloud, the kind that blocks the sky.
+  const thick = layered.length >= 2 ? median(layered.map((r) => Math.max(r.low, r.mid))) : null;
   const thin = pct > 20 && layered.length >= 2 &&
     median(layered.map((r) => r.high)) > 20 &&
-    median(layered.map((r) => Math.max(r.low, r.mid))) <= 10;
-  return { pct, min, max, split: max - min > SPLIT_SPREAD, thin, models: rows.length };
+    thick <= 10;
+  return { pct, min, max, split: max - min > SPLIT_SPREAD, thin, thick, models: rows.length };
 }
 
 /** Verdict for "right now": "go shoot" needs several models that roughly agree. */

@@ -1,9 +1,10 @@
-import { describeNight, moonAltitude } from "./astro.js";
+import { describeNight, moonAltitude, sunAltitude, moonIllumination } from "./astro.js";
 import {
   MODELS, MODEL_HOURLY, SPLIT_SPREAD, cloudNow, verdictNow, verdict,
   seeingEstimate, transparency, dewLevel, dewWarning, DEW_WORDS,
   byTime, hoursFrom, summarizeNight, FORECAST_HOURLY, UPPER_HOURLY, AIR_HOURLY, KMH_PER_KT,
 } from "./conditions.js";
+import { createSky } from "./sky.js";
 import {
   atlasZone, BORTLE, BORTLE_COLORS, BORTLE_SOLID, SQM_EDGES, SQM_MIN, SQM_MAX,
   sqmColor, zoneSqmRange, compassName, drawSkyDisc,
@@ -245,13 +246,37 @@ function buildNights(data, hours) {
     .slice(0, FORECAST_DAYS);
 }
 
+/* ---------- live sky ---------- */
+
+const sky = createSky($("#hero-sky"));
+
+/** Paint the sky that matches the big number, at this place's time of day. */
+function renderSky(cloud) {
+  const now = Date.now(), { lat, lon } = state.place;
+  const moonUp = Math.max(0, Math.min(1, moonAltitude(now, lat, lon) / 20));
+  sky.set({
+    pct: cloud.pct, thickPct: cloud.thick,
+    sunAlt: sunAltitude(now, lat, lon), moonlight: moonUp * moonIllumination(now).fraction,
+    ...state.demo?.light,
+  });
+  fitSky();
+}
+
+// The top-section sky ends a little below the place name.
+function fitSky() {
+  const end = $("p.hero-place").getBoundingClientRect().bottom + window.scrollY + 70;
+  $("#hero-sky").style.setProperty("--sky-h", `${Math.round(end)}px`);
+}
+new ResizeObserver(fitSky).observe($("#hero"));
+
 /* ---------- rendering ---------- */
 
 function renderHero() {
   const { data, place, nights } = state;
-  const cloud = cloudNow(state.models, Date.now(), data.current?.cloud_cover ?? null);
+  const cloud = state.demo?.cloud ?? cloudNow(state.models, Date.now(), data.current?.cloud_cover ?? null);
   const pct = cloud.pct;
   const v = verdictNow(cloud);
+  renderSky(cloud);
   const hero = $("#hero");
   hero.dataset.status = v.key;
   $("#hero-value").textContent = pct == null ? "—" : Math.round(pct);
@@ -589,6 +614,7 @@ function setupRedMode() {
   const apply = (on) => {
     document.documentElement.dataset.red = on ? "on" : "off";
     $("#btn-red").setAttribute("aria-pressed", String(on));
+    sky.refresh();
   };
   apply(store.get("redMode") === "on");
   $("#btn-red").addEventListener("click", () => {
@@ -904,3 +930,8 @@ function setupBortle() {
 }
 
 init();
+
+// PREVIEW ONLY: sky comparison switcher. Remove with js/skylab.js before merging.
+if (location.hostname.startsWith("deploy-preview-") || location.hash.includes("skylab")) {
+  import("./skylab.js").then((m) => m.startSkyLab(state, renderHero));
+}
