@@ -257,7 +257,6 @@ function renderSky(cloud) {
   sky.set({
     pct: cloud.pct, thickPct: cloud.thick,
     sunAlt: sunAltitude(now, lat, lon), moonlight: moonUp * moonIllumination(now).fraction,
-    ...state.demo?.light,
   });
   fitSky();
 }
@@ -273,7 +272,7 @@ new ResizeObserver(fitSky).observe($("#hero"));
 
 function renderHero() {
   const { data, place, nights } = state;
-  const cloud = state.demo?.cloud ?? cloudNow(state.models, Date.now(), data.current?.cloud_cover ?? null);
+  const cloud = cloudNow(state.models, Date.now(), data.current?.cloud_cover ?? null);
   const pct = cloud.pct;
   const v = verdictNow(cloud);
   renderSky(cloud);
@@ -930,8 +929,3 @@ function setupBortle() {
 }
 
 init();
-
-// PREVIEW ONLY: sky comparison switcher. Remove with js/skylab.js before merging.
-if (location.hostname.startsWith("deploy-preview-") || location.hash.includes("skylab")) {
-  import("./skylab.js").then((m) => m.startSkyLab(state, renderHero));
-}

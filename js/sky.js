@@ -163,7 +163,13 @@ export function splitCover(pct, thickPct) {
   return { thick, thin: thick >= 1 ? 0 : (total - thick) / (1 - thick) };
 }
 
-/** Attach the sky to `el` (data-look: realistic or stylised); returns { set(conditions), refresh() }. */
+/**
+ * Attach the sky to `el`. Two attributes choose the version, and can change at
+ * any time (call refresh() after): data-look "realistic" or "stylised", and
+ * data-area "page" or "top" (top section only, see styles.css). The web app
+ * uses realistic + page; all four are meant to be a setting in the mobile app.
+ * Returns { set(conditions), refresh() }.
+ */
 export function createSky(el) {
   const canvas = el.querySelector("canvas");
   const stars = el.querySelector(".hero-stars");
