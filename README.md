@@ -9,6 +9,10 @@ then a night-by-night forecast you can tap into for an hour-by-hour breakdown.
   four weather models; when they are split the range is shown and the page never says "go shoot".
   Cloud that is nearly all in the high layer is labelled as likely thin (a hint from height, not a
   measurement of thickness)
+- **Live sky** behind the number (`js/sky.js`): drifting clouds covering roughly the share of sky the number
+  says, thin or thick by cloud layer, coloured by sun and moon. Drawn in WebGL, no images; paused off screen
+  and in night-vision mode, still when the device asks for reduced motion.
+  `data-look` (realistic, stylised) and `data-area` (page, top) on `#hero-sky` choose the version
 - **Nightly average** cloud cover, computed over *astronomical darkness* (sun below −18°);
   falls back to sunset→sunrise where full darkness never arrives (high-latitude summer)
 - **Hourly breakdown** per night: total cloud + low / mid / high layers, moon altitude,
