@@ -13,6 +13,10 @@ then a night-by-night forecast you can tap into for an hour-by-hour breakdown.
   says, thin or thick by cloud layer, coloured by sun and moon. Drawn in WebGL, no images; paused off screen
   and in night-vision mode, still when the device asks for reduced motion.
   `data-look` (realistic, stylised) and `data-area` (page, top) on `#hero-sky` choose the version
+- **Rain, wind and fog** for right now, every night and every hour, and counted in the verdict: the worse of
+  sky and weather wins, so a 38% cloud night with rain never looks like a go. Best windows skip those hours.
+  Rain risk is the higher of the forecast's rain chance and the share of the four models with rain. The limits
+  are `LIMITS` in `js/conditions.js` (rain 20/50%, gusts 30/45 km/h, steady wind 20/30 km/h, visibility 4/1 km)
 - **Nightly average** cloud cover, computed over *astronomical darkness* (sun below −18°);
   falls back to sunset→sunrise where full darkness never arrives (high-latitude summer)
 - **Hourly breakdown** per night: total cloud + low / mid / high layers, moon altitude,
@@ -89,5 +93,10 @@ All judgements (seeing word, the 0–4 `levels`, dew risk, night averages) come 
 `now` also carries the page's blended number: `cloudBlendPct`, `cloudBlendMinPct`, `cloudBlendMaxPct`,
 `cloudModelsSplit`, `cloudLikelyThin` and `cloudBlendLevel` (0–4). They are absent when fewer than two
 models answered. `cloudCoverPct` keeps its original meaning, Open-Meteo's automatic model pick.
+
+Rain, wind and fog: every hour has `rainRiskPct`, `rainMm`, `visibilityKm` and `hazards` (0 fine, 1 take care,
+2 stops a shoot). Each night has `rainRiskPct`, `windGustMaxKmh` and `hazards` (2 stops part of the night, 3 half
+or more). `now` and each night carry `shoot`, the page's verdict as `status`, `label` and `hazard`. The older
+`level` fields still describe cloud alone.
 
 Set `OPEN_METEO_API_KEY` in Netlify to switch the feed to Open-Meteo's commercial hosts.

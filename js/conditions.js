@@ -47,6 +47,8 @@ export const MODELS = [
   { id: "meteofrance_seamless", name: "Météo-France" },
 ];
 export const MODEL_HOURLY = ["cloud_cover", "cloud_cover_low", "cloud_cover_mid", "cloud_cover_high"];
+// What the page and the feed ask of each model.
+export const MODEL_FIELDS = [...MODEL_HOURLY, "precipitation"];
 /** Models further apart than this (percentage points) are "split". */
 export const SPLIT_SPREAD = 40;
 
@@ -102,6 +104,135 @@ export function verdictNow(c) {
   if (unsure && v.level != null && v.level <= 1) return { ...v, key: "warning", icon: "◐", label: "Maybe clear — check the sky" };
   if (c.thin && v.level === 4) return { ...v, key: "serious", icon: "☁", label: "Overcast, but likely thin" };
   return v;
+}
+
+/* ---------- rain, wind and fog ---------- */
+
+// THE limits. 1 = take care, 2 = stop (the hour can't be part of a best window).
+export const LIMITS = {
+  rainPct: [20, 50],       // chance of rain in the hour, %
+  gustKmh: [30, 45],       // strongest gust, km/h
+  windKmh: [20, 30],       // steady wind, km/h
+  visibilityM: [4000, 1000], // below this: mist, fog
+};
+const WET_MM = 0.1;
+
+const step = (v, [care, stop]) => (v == null ? null : v >= stop ? 2 : v >= care ? 1 : 0);
+
+/**
+ * Rain for one hour. `risk` (%) is the higher of the forecast's rain chance and
+ * the share of models that have rain, so neither can hide the other. Null when
+ * there is no rain data at all. `word` is rain, snow or thunderstorm.
+ */
+export function rainFor({ pop, mm, code, modelMm = [] }) {
+  const ms = modelMm.filter((x) => x != null);
+  const amounts = ms.length ? ms : mm == null ? [] : [mm];
+  const wet = amounts.filter((x) => x >= WET_MM).length;
+  if (pop == null && !amounts.length) return null;
+  const thunder = code >= 95;
+  const snow = (code >= 71 && code <= 77) || code === 85 || code === 86;
+  const risk = Math.max(pop ?? 0, amounts.length ? (100 * wet) / amounts.length : 0, thunder ? 60 : 0);
+  return {
+    risk, wet, models: ms.length,
+    mm: amounts.length ? Math.max(...amounts) : null,
+    word: thunder ? "thunderstorm" : snow ? "snow" : "rain",
+  };
+}
+
+const isFogCode = (code) => code === 45 || code === 48;
+
+/** Levels for an hour row: 0 fine, 1 take care, 2 stop, null no data. */
+export function hazards(h) {
+  const w = [step(h.wind, LIMITS.windKmh), step(h.gust, LIMITS.gustKmh)].filter((x) => x != null);
+  const [mist, fog] = LIMITS.visibilityM;
+  const v = h.vis == null ? null : h.vis < fog ? 2 : h.vis < mist ? 1 : 0;
+  return {
+    rain: h.rain ? step(h.rain.risk, LIMITS.rainPct) : null,
+    wind: w.length ? Math.max(...w) : null,
+    fog: isFogCode(h.fogCode) ? 2 : v ?? (h.fogCode == null ? null : 0),
+  };
+}
+export const hazardStop = (h) => Object.values(hazards(h)).some((l) => l === 2);
+
+/**
+ * A night's rain, wind and fog, from its hour rows. Each has a grade:
+ * 0 fine, 1 take care, 2 stops part of the night, 3 stops half of it or more.
+ */
+export function nightHazards(rows) {
+  const out = {};
+  for (const kind of ["rain", "wind", "fog"]) {
+    const known = rows.map((h) => ({ h, l: hazards(h)[kind] })).filter((x) => x.l != null);
+    const top = known.length ? Math.max(...known.map((x) => x.l)) : null;
+    const hit = top ? known.filter((x) => x.l === top).map((x) => x.h) : [];
+    out[kind] = {
+      grade: top == null ? null : top < 2 ? top : hit.length >= known.length / 2 ? 3 : 2,
+      hours: hit.map((h) => h.t),
+    };
+  }
+  const worst = rows.filter((h) => h.rain).reduce((a, h) => (!a || h.rain.risk > a.rain.risk ? h : a), null);
+  out.rain.risk = worst ? worst.rain.risk : null;
+  out.rain.word = worst ? worst.rain.word : "rain";
+  return out;
+}
+
+const SEVERITY = ["none", "good", "warning", "serious", "critical"];
+const HAZARD_KEY = {
+  rain: [null, "warning", "serious", "critical"],
+  wind: [null, "warning", "warning", "critical"],
+  fog: [null, "warning", "warning", "critical"],
+};
+const HAZARD_ICON = { rain: "☂", wind: "≋", fog: "≡" };
+const HAZARD_TEXT = {
+  rain: (w) => [null, `${w} possible`, `${w} for part of the night`, `${w} likely — skip it`],
+  wind: () => [null, "gusty", "too windy for part of the night", "too windy — skip it"],
+  fog: () => [null, "misty", "fog for part of the night", "fog likely — skip it"],
+};
+const cap = (s) => s[0].toUpperCase() + s.slice(1);
+
+/**
+ * Cloud verdict plus rain, wind and fog: the worse one wins, so a clear sky can't
+ * hide rain. `haz` maps each kind to { grade, word?, text? }.
+ */
+export function shootVerdict(cloud, haz) {
+  let top = null;
+  for (const kind of ["rain", "wind", "fog"]) {
+    const g = haz?.[kind]?.grade;
+    if (!g) continue;
+    const key = HAZARD_KEY[kind][g];
+    if (!top || SEVERITY.indexOf(key) > SEVERITY.indexOf(top.key)) {
+      top = { kind, key, text: haz[kind].text ?? HAZARD_TEXT[kind](haz[kind].word ?? "rain")[g], skip: g === 3 };
+    }
+  }
+  if (!top || SEVERITY.indexOf(top.key) < SEVERITY.indexOf(cloud.key)) return { ...cloud, hazard: null };
+  // "Clear, rain possible" says both; a stop speaks for itself.
+  const both = !top.skip && (cloud.key === "good" || cloud.key === "warning");
+  const label = both ? `${cloud.label.split(" — ")[0]}, ${top.text}` : cap(top.text);
+  return { ...cloud, key: top.key, icon: HAZARD_ICON[top.kind], label, hazard: top.kind };
+}
+
+const SOON_H = 6;
+/** Rain, wind and fog at `ms`, with a warning when one that stops a shoot is due within six hours. */
+export function hazardsNow(hours, ms, fmt) {
+  const i = hours.findLastIndex((h) => h.t <= ms);
+  const row = hours[i];
+  if (!row || ms - row.t >= HOUR) return { row: null, rain: {}, wind: {}, fog: {} };
+  const l = hazards(row);
+  const word = row.rain?.word;
+  const now = (x, text) => (x === 2 ? { grade: 3, text } : { grade: x });
+  const out = {
+    row,
+    rain: { ...now(l.rain, `${word} likely right now`), word },
+    wind: now(l.wind, "too windy right now"),
+    fog: now(l.fog, "fog likely right now"),
+  };
+  const next = hours.slice(i + 1).filter((h) => h.t <= ms + SOON_H * HOUR);
+  for (const kind of ["rain", "wind", "fog"]) {
+    const h = l[kind] === 2 ? null : next.find((x) => hazards(x)[kind] === 2);
+    if (!h) continue;
+    const what = { rain: `${h.rain?.word} likely`, wind: "too windy", fog: "fog likely" }[kind];
+    out[kind] = { grade: 2, word: h.rain?.word, from: h.t, text: `${what} from ${fmt(h.t)}` };
+  }
+  return out;
 }
 
 /* ---------- seeing words ---------- */
@@ -286,18 +417,23 @@ export function byTime(block, fields) {
 export const FORECAST_HOURLY = [
   "cloud_cover", "cloud_cover_low", "cloud_cover_mid", "cloud_cover_high",
   "temperature_2m", "dew_point_2m", "relative_humidity_2m", "wind_speed_10m", "wind_gusts_10m",
-  "wind_speed_250hPa",
+  "wind_speed_250hPa", "precipitation", "precipitation_probability", "weather_code", "visibility",
 ];
 // Heavy request (fetched in parallel): the profile for the arcsec estimate.
 // If it's slow or fails, seeing falls back to the jet-stream bins.
 export const UPPER_HOURLY = ["surface_pressure", ...PL_VARS];
 export const AIR_HOURLY = ["aerosol_optical_depth", "dust"];
 
-/** Build hour rows from an Open-Meteo forecast plus optional air-quality and upper-air responses. */
-export function hoursFrom(forecast, air = null, upper = null) {
+/**
+ * Build hour rows from an Open-Meteo forecast plus optional air-quality, upper-air
+ * and model-comparison responses. Open-Meteo stamps rain with the END of its hour,
+ * so the row for 21:00 takes the 22:00 value: the rain that falls 21:00–22:00.
+ */
+export function hoursFrom(forecast, air = null, upper = null, models = null) {
   const h = forecast.hourly;
   const airMap = byTime(air, { aod: "aerosol_optical_depth", dust: "dust" });
   const upperMap = byTime(upper, Object.fromEntries(UPPER_HOURLY.map((v) => [v, v])));
+  const mmMap = byTime(models, Object.fromEntries(MODELS.map((m) => [m.id, `precipitation_${m.id}`])));
   return h.time.map((t, i) => {
     const ms = t * 1000;
     const a = airMap.get(ms) || {};
@@ -314,6 +450,14 @@ export function hoursFrom(forecast, air = null, upper = null) {
       wind: h.wind_speed_10m?.[i] ?? null,
       gust: h.wind_gusts_10m?.[i] ?? null,
       jet: h.wind_speed_250hPa?.[i] ?? null,
+      vis: h.visibility?.[i] ?? null,
+      fogCode: h.weather_code?.[i] ?? null,
+      rain: rainFor({
+        pop: h.precipitation_probability?.[i + 1] ?? null,
+        mm: h.precipitation?.[i + 1] ?? null,
+        code: h.weather_code?.[i + 1] ?? null,
+        modelMm: Object.values(mmMap.get(ms + HOUR) || {}),
+      }),
       aod: a.aod ?? null,
       dust: a.dust ?? null,
       arcsec: !u ? null : seeingArcsec({
@@ -340,12 +484,15 @@ const mean = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : nu
  * Summarise one night (from astro.describeNight) over its averaging window:
  * astronomical darkness, or sunset→sunrise where full darkness never comes.
  * Hours count when their timestamp is within 30 min of the window.
+ * With `nowMs`, rain, wind and fog only count from now on: a shower that has
+ * already passed shouldn't spoil the rest of the night.
  */
-export function summarizeNight(n, hours) {
+export function summarizeNight(n, hours, nowMs = 0) {
   const win = n.dark || n.night;
   const inWin = win
     ? hours.filter((h) => h.t >= win.start - HOUR / 2 && h.t <= win.end + HOUR / 2 && h.cloud != null)
     : [];
+  const ahead = inWin.filter((h) => h.t + HOUR > nowMs);
   const vals = (k) => inWin.map((h) => h[k]).filter((x) => x != null);
   const jets = vals("jet");
   const aods = vals("aod");
@@ -363,6 +510,7 @@ export function summarizeNight(n, hours) {
     avgLow: mean(vals("low")),
     avgMid: mean(vals("mid")),
     avgHigh: mean(vals("high")),
+    haz: nightHazards(ahead.length ? ahead : inWin),
     dewRisk: inWin.some(dewWarning),
     dewMaxLevel: inWin.length ? Math.max(...inWin.map((h) => dewLevel(h.temp, h.dew, h.rh) ?? 0)) : null,
     maxWind: inWin.length ? Math.max(...inWin.map((h) => h.gust ?? h.wind ?? 0)) : null,

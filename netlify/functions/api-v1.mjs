@@ -16,7 +16,7 @@
 
 import {
   DEW_WORDS, KMH_PER_KT, FORECAST_HOURLY, UPPER_HOURLY, AIR_HOURLY,
-  MODELS, MODEL_HOURLY, cloudNow, cloudLevel, jetLevel, aodLevel, dewLevel, seeingEstimate, hoursFrom, summarizeNight,
+  MODELS, MODEL_FIELDS, cloudNow, hazards, verdict, verdictNow, shootVerdict, hazardsNow, cloudLevel, jetLevel, aodLevel, dewLevel, seeingEstimate, hoursFrom, summarizeNight,
 } from "../../js/conditions.js";
 import { describeNight } from "../../js/astro.js";
 
@@ -82,6 +82,7 @@ function parseCoord(v, max) {
 function hourEntry(h) {
   const seeing = seeingEstimate(h.arcsec, h.jet);
   const dl = dewLevel(h.temp, h.dew, h.rh);
+  const hz = hazards(h);
   return {
     time: iso(h.t),
     seeing: seeing?.word,
@@ -100,6 +101,11 @@ function hourEntry(h) {
     dewRisk: dl == null ? null : DEW_WORDS[dl],
     windKmh: r0(h.wind),
     windGustKmh: r0(h.gust),
+    rainRiskPct: r0(h.rain?.risk),
+    rainMm: r1(h.rain?.mm),
+    visibilityKm: h.vis == null ? null : r1(h.vis / 1000),
+    // 0 fine, 1 take care, 2 stops a shoot.
+    hazards: { rain: hz.rain, wind: hz.wind, fog: hz.fog },
     levels: {
       seeing: seeing?.level,
       jetStream: jetLevel(h.jet),
@@ -124,6 +130,9 @@ function blendEntry(c) {
   };
 }
 
+// The page's verdict: cloud with rain, wind and fog counted in.
+const shootEntry = (v) => ({ status: v.key, label: v.label, hazard: v.hazard });
+
 async function conditions(url) {
   const lat = parseCoord(url.searchParams.get("lat"), 90);
   const lon = parseCoord(url.searchParams.get("lon"), 180);
@@ -140,19 +149,21 @@ async function conditions(url) {
     upstream(`${H.forecast}?${common}&hourly=${UPPER_HOURLY.join(",")}&forecast_days=4`),
     upstream(`${H.air}?${common}&hourly=${AIR_HOURLY.join(",")}&forecast_days=5`),
     upstream(`${H.forecast}?latitude=${lat}&longitude=${lon}&timezone=auto&timeformat=unixtime${H.key}` +
-      `&hourly=${MODEL_HOURLY.join(",")}&models=${MODELS.map((m) => m.id).join(",")}&forecast_days=2`),
+      `&hourly=${MODEL_FIELDS.join(",")}&models=${MODELS.map((m) => m.id).join(",")}&forecast_days=${NIGHTS + 1}`),
   ]);
   if (fc.status === "rejected") return fail(502, "upstream unavailable");
   const forecast = fc.value;
   const upper = up.status === "fulfilled" ? up.value : null;
   const air = aq.status === "fulfilled" ? aq.value : null;
 
+  const models = md.status === "fulfilled" ? md.value : null;
   const nowMs = Date.now();
   const thisHour = Math.floor(nowMs / HOUR) * HOUR;
-  const hours = hoursFrom(forecast, air, upper);
+  const hours = hoursFrom(forecast, air, upper, models);
   // First hour at most 48 h old (so 47–48 h back), last at least 72 h ahead.
   const hourly = hours.filter((h) => h.t >= nowMs - PAST_H * HOUR && h.t <= thisHour + AHEAD_H * HOUR);
-  const models = md.status === "fulfilled" ? md.value : null;
+  const localTime = new Intl.DateTimeFormat("en-GB", { timeZone: forecast.timezone || "UTC", hour: "2-digit", minute: "2-digit" });
+  const nowCloud = cloudNow(models, nowMs);
   const nowRow = hours.find((h) => h.t === thisHour);
 
   const tz = forecast.timezone || "UTC";
@@ -161,7 +172,7 @@ async function conditions(url) {
     .map((midnight) => {
       const noon = midnight * 1000 + 12 * HOUR;
       const n = describeNight(noon, lat, lon);
-      const s = summarizeNight(n, hours);
+      const s = summarizeNight(n, hours, nowMs);
       return { n, s, noon };
     })
     .filter(({ n, s }) => n.night && n.night.end > nowMs && s.avg != null)
@@ -184,6 +195,11 @@ async function conditions(url) {
       seeingArcsecBestTime: s.arcsecBest ? iso(s.arcsecBest.t) : null,
       jetStreamMaxKt: r0(s.jetMax == null ? null : s.jetMax / KMH_PER_KT),
       dewRisk: s.dewMaxLevel == null ? null : DEW_WORDS[s.dewMaxLevel],
+      rainRiskPct: r0(s.haz.rain.risk),
+      windGustMaxKmh: r0(s.maxWind),
+      // 0 fine, 1 take care, 2 stops part of the night, 3 stops half of it or more.
+      hazards: { rain: s.haz.rain.grade, wind: s.haz.wind.grade, fog: s.haz.fog.grade },
+      shoot: shootEntry(shootVerdict(verdict(s.avg), s.haz)),
       moonIlluminationPct: r0(n.moon.fraction * 100),
     }));
 
@@ -194,7 +210,13 @@ async function conditions(url) {
     location: { lat, lon, elevationM: r0(forecast.elevation), timezone: tz },
     attribution: "Weather data by Open-Meteo.com (CC BY 4.0); air quality by CAMS",
     siteUrl: `${SITE}/?lat=${lat}&lon=${lon}`,
-    now: nowRow ? { ...hourEntry(nowRow), ...blendEntry(cloudNow(models, nowMs)) } : null,
+    now: nowRow ? {
+      ...hourEntry(nowRow), ...blendEntry(nowCloud),
+      // The page's verdict. Without a blend it falls back to the automatic pick.
+      shoot: shootEntry(shootVerdict(
+        verdictNow(nowCloud.pct == null ? { ...nowCloud, pct: nowRow.cloud } : nowCloud),
+        hazardsNow(hours, nowMs, (ms) => localTime.format(ms)))),
+    } : null,
     hourly: hourly.map(hourEntry),
     nights,
   }, upper && air && models ? {

@@ -177,6 +177,11 @@ button:disabled { opacity: 0.5; cursor: progress; }
 }
 .hero-verdict:empty { display: none; }
 .hero-verdict .status-icon { color: var(--status-c); }
+.hero-wx { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 18px; margin-top: 12px !important; font-weight: 600; }
+.hero-wx:empty { display: none; }
+[data-level="1"] { color: var(--warning); }
+[data-level="2"] { color: #ff8f8a; font-weight: 700; }
+:root[data-red="on"] [data-level="1"], :root[data-red="on"] [data-level="2"] { color: var(--text); }
 .hero-note { color: var(--text-2); font-size: 0.95rem; margin-top: 8px !important; }
 .hero-note:empty { display: none; }
 #hero-asof { margin-top: 8px; }
@@ -210,7 +215,7 @@ body.loading .hero-number, body.loading .days, body.loading .hours { opacity: 0.
 
 /* ---------- tonight strip ---------- */
 .tonight {
-  display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: var(--border);
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 1px; background: var(--border);
   border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; margin-bottom: 28px;
 }
 .stat { background: var(--surface); padding: 14px 16px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -329,6 +334,8 @@ button.stat { border: 0; text-align: left; cursor: pointer; font: inherit; color
 .day-best { font-size: 0.78rem; font-weight: 600; font-variant-numeric: tabular-nums; }
 .day-best.none { font-weight: 400; color: var(--text-3); }
 .day-moon, .day-dark { font-size: 0.8rem; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.day-wx { font-size: 0.8rem; font-variant-numeric: tabular-nums; color: var(--text-2); }
+.day-wx:is([data-status="warning"], [data-status="serious"], [data-status="critical"]) { color: var(--text); font-weight: 700; }
 .day-flags { min-height: 1.2em; display: flex; gap: 4px; align-items: center; font-size: 0.9rem; }
 .partial { font-size: 0.7rem; color: var(--text-3); border: 1px dashed var(--text-3); border-radius: 6px; padding: 0 5px; }
 
@@ -356,7 +363,7 @@ button.stat { border: 0; text-align: left; cursor: pointer; font: inherit; color
 
 .hours-head, .hour {
   display: grid; align-items: center; gap: 12px;
-  grid-template-columns: 4.2rem minmax(110px, 1.1fr) minmax(130px, 1.1fr) 4.2rem 4.6rem 4.6rem 9.5rem;
+  grid-template-columns: 4.2rem minmax(110px, 1.1fr) minmax(120px, 1.1fr) 4.2rem 3.6rem 4.6rem 4.9rem 9.5rem;
 }
 .hours-head {
   font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.1em; color: var(--text-3);
@@ -403,30 +410,42 @@ button.stat { border: 0; text-align: left; cursor: pointer; font: inherit; color
 @media (max-width: 960px) and (min-width: 721px) {
   .tonight { grid-template-columns: repeat(2, 1fr); }
 }
+/* The hour table needs about 900px; below that each hour stacks. */
+@media (max-width: 900px) {
+  .hours-head { display: none; }
+  .hour {
+    grid-template-columns: 3.2rem repeat(6, minmax(0, 1fr));
+    grid-template-areas: "time total total total layers layers layers" "time rain rain rain wind wind wind" "time moon moon moon dew dew dew" "time sky sky sky sky sky sky";
+    row-gap: 6px; column-gap: 10px;
+  }
+  .h-time { grid-area: time; }
+  .h-total { grid-area: total; }
+  .h-layers { grid-area: layers; }
+  .h-rain { grid-area: rain; font-size: 0.8rem; }
+  .h-moon { grid-area: moon; font-size: 0.8rem; }
+  .h-dew { grid-area: dew; font-size: 0.8rem; justify-self: end; }
+  .h-wind { grid-area: wind; font-size: 0.8rem; justify-self: end; text-align: right; }
+  .h-sky { grid-area: sky; flex-direction: row; flex-wrap: wrap; gap: 2px 14px; }
+  .h-sky small { white-space: nowrap; }
+  /* No column headings here, so each value names itself. */
+  :is(.h-rain, .h-moon, .h-dew, .h-wind)::before { color: var(--text-3); font-weight: 400; margin-right: 5px; }
+  .h-rain::before { content: "Rain"; }
+  .h-moon::before { content: "Moon"; }
+  .h-dew::before { content: "Humidity"; }
+  .h-wind::before { content: "Wind"; }
+  .hour small { display: inline; margin-left: 4px; }
+  .h-time small { display: block; margin: 0; }
+}
 @media (max-width: 720px) {
-  .tonight { grid-template-columns: 1fr; }
+  .tonight { grid-template-columns: repeat(2, 1fr); }
+  .stat { padding: 12px; }
   .bortle-panel { position: fixed; left: 16px !important; right: 16px; bottom: 16px; top: auto !important; width: auto;
     max-height: calc(100vh - 32px); overflow-y: auto; }
   .lp-head .sky-disc { width: 84px; height: 84px; }
   .dome-wrap { flex-direction: column; align-items: stretch; }
   .dome { width: 220px; height: 220px; align-self: center; }
   .detail { padding: 14px 10px; }
-  .hours-head { display: none; }
-  .hour {
-    grid-template-columns: 3.2rem repeat(6, minmax(0, 1fr));
-    grid-template-areas: "time total total total layers layers layers" "time moon moon dew dew wind wind" "time sky sky sky sky sky sky";
-    row-gap: 6px; column-gap: 10px;
-  }
-  .h-time { grid-area: time; }
-  .h-total { grid-area: total; }
-  .h-layers { grid-area: layers; }
-  .h-moon { grid-area: moon; font-size: 0.8rem; }
-  .h-dew { grid-area: dew; font-size: 0.8rem; }
-  .h-wind { grid-area: wind; font-size: 0.8rem; justify-self: end; text-align: right; }
-  .h-sky { grid-area: sky; flex-direction: row; gap: 14px; }
   .facts { grid-template-columns: 1fr; }
   .search-wrap { flex-basis: 100%; }
   .locate button { flex: 1; }
-  .hour small { display: inline; margin-left: 4px; }
-  .h-time small { display: block; margin: 0; }
 }
