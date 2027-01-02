@@ -359,6 +359,9 @@ button.stat { border: 0; text-align: left; cursor: pointer; font: inherit; color
 .fact dt { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-2); margin-bottom: 3px; }
 .fact dd { margin: 0; font-weight: 600; }
 .fact dd small { display: block; font-weight: 400; color: var(--text-2); font-size: 0.75rem; margin-top: 2px; }
+.fact .win { display: block; }
+.fact .win + .win { margin-top: 2px; }
+.fact .win small { display: inline; }
 .detail-summary:empty { display: none; }
 
 .hours-head, .hour {
@@ -396,7 +399,7 @@ button.stat { border: 0; text-align: left; cursor: pointer; font: inherit; color
 .bar.mid > span { background: var(--mid); }
 .bar.high > span { background: var(--high); }
 .h-layers { display: flex; flex-direction: column; gap: 3px; }
-.layer { display: grid; grid-template-columns: 1ch 1fr 2.4ch; gap: 6px; align-items: center; font-size: 0.72rem; color: var(--text-2); }
+.layer { display: grid; grid-template-columns: 1ch 1fr 3.4ch; gap: 6px; align-items: center; font-size: 0.72rem; color: var(--text-2); }
 .layer .bar { height: 5px; }
 .layer abbr { text-decoration: none; font-weight: 700; }
 .layer em { font-style: normal; text-align: right; }

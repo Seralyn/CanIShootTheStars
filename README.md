@@ -14,7 +14,7 @@ then a night-by-night forecast you can tap into for an hour-by-hour breakdown.
   and in night-vision mode, still when the device asks for reduced motion.
   `data-look` (realistic, stylised) and `data-area` (page, top) on `#hero-sky` choose the version
 - **Rain, wind and fog** for right now, every night and every hour, and counted in the verdict: the worse of
-  sky and weather wins, so a 38% cloud night with rain never looks like a go. Best windows skip those hours.
+  sky and weather wins, so a 38% cloud night with rain never looks like a go. Good windows skip the hours that stop a shoot.
   Rain risk is the higher of the forecast's rain chance and the share of the four models with rain. The limits
   are `LIMITS` in `js/conditions.js` (rain 20/50%, gusts 30/45 km/h, steady wind 20/30 km/h, visibility 4/1 km)
 - **Nightly average** cloud cover, computed over *astronomical darkness* (sun below −18°);
@@ -22,8 +22,9 @@ then a night-by-night forecast you can tap into for an hour-by-hour breakdown.
 - **Hourly breakdown** per night: total cloud + low / mid / high layers, moon altitude,
   humidity & dew-point spread (💧 dew warning), wind & gusts
 - **Moon** phase, illumination and when it's up during the night
-- **Best shooting window** per night: the longest stretch that is clear (≤ 30% cloud), astronomically
-  dark and moon-free (trimmed to exact moonrise/set)
+- **Good windows** per night: every stretch of an hour or more that is clear (≤ 30% cloud), astronomically
+  dark and moon-free (trimmed to exact moonrise/set), in time order, with its length and notes such as
+  "gusty". The longest is marked; stretches that have already ended are left out
 - **Forecast confidence**: ECMWF, GFS, ICON and Météo-France compared per night and per hour;
   the spread is shown as a band on every cloud bar
 - **Seeing (estimate)** from jet-stream speed at 250 hPa, and **transparency** from aerosol
