@@ -1,6 +1,6 @@
 import { describeNight, moonAltitude, sunAltitude, moonIllumination } from "./astro.js";
 import {
-  MODELS, MODEL_HOURLY, SPLIT_SPREAD, cloudNow, verdictNow, verdict,
+  MODELS, MODEL_FIELDS, SPLIT_SPREAD, LIMITS, hazards, hazardStop, hazardsNow, shootVerdict, cloudNow, verdictNow, verdict,
   seeingEstimate, transparency, dewLevel, dewWarning, DEW_WORDS,
   byTime, hoursFrom, summarizeNight, FORECAST_HOURLY, UPPER_HOURLY, AIR_HOURLY, KMH_PER_KT,
 } from "./conditions.js";
@@ -130,7 +130,7 @@ function fetchUpper({ lat, lon }) {
 // Independent weather models, to show how much the forecast can be trusted.
 function fetchModels({ lat, lon }) {
   return getJSON(
-    `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=${MODEL_HOURLY.join(",")}` +
+    `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=${MODEL_FIELDS.join(",")}` +
     `&models=${MODELS.map((m) => m.id).join(",")}&timezone=auto&timeformat=unixtime` +
     `&past_days=1&forecast_days=${FORECAST_DAYS}`, 15000);
 }
@@ -144,7 +144,7 @@ function fetchAir({ lat, lon }) {
 
 function buildHours(data, models = null, air = null, upper = null) {
   const modelMap = byTime(models, Object.fromEntries(MODELS.map((m) => [m.name, `cloud_cover_${m.id}`])));
-  return hoursFrom(data, air, upper).map((h) => {
+  return hoursFrom(data, air, upper, models).map((h) => {
     const m = modelMap.get(h.t) || {};
     const vals = Object.values(m).filter((v) => v != null);
     return {
@@ -172,20 +172,24 @@ function confidence(modelAvgs) {
 }
 
 /**
- * Longest run of hours inside astronomical darkness that are clear and,
- * if `needDarkMoon`, have the moon down or dim.
+ * Every stretch of an hour or more inside astronomical darkness, in time order,
+ * that is clear, free of rain, strong wind and fog, and, if `needDarkMoon`,
+ * has the moon down or dim. `hours` are the forecast hours that earned it.
  */
-function bestWindow(n, rows, needDarkMoon) {
-  if (!n.dark) return null;
+function goodWindows(n, rows, needDarkMoon) {
+  if (!n.dark) return [];
   const { lat, lon } = state.place;
   const dimMoon = n.moon.fraction <= DIM_MOON;
   const ok = (h) => h.t >= n.dark.start - HOUR / 2 && h.t <= n.dark.end + HOUR / 2 &&
-    h.cloud != null && h.cloud <= CLEAR_MAX &&
+    h.cloud != null && h.cloud <= CLEAR_MAX && !hazardStop(h) &&
     (!needDarkMoon || dimMoon || moonAltitude(h.t, lat, lon) <= 0);
-  let best = null, run = [];
+  // Rain and wind cover the whole hour after their time, so a window can't start inside one.
+  const stopped = new Set(rows.filter(hazardStop).map((h) => h.t));
+  const found = [];
+  let run = [];
   const flush = () => {
     if (!run.length) return;
-    let start = Math.max(run[0].t - HOUR / 2, n.dark.start);
+    let start = Math.max(run[0].t - (stopped.has(run[0].t - HOUR) ? 0 : HOUR / 2), n.dark.start);
     let end = Math.min(run.at(-1).t + HOUR / 2, n.dark.end);
     // Hourly samples are coarse: trim to the exact moonrise/moonset.
     if (needDarkMoon && !dimMoon) {
@@ -195,7 +199,14 @@ function bestWindow(n, rows, needDarkMoon) {
         else start = Math.max(start, m.end);
       }
     }
-    if (end - start >= HOUR && (!best || end - start > best.end - best.start)) best = { start, end };
+    if (end - start >= HOUR) {
+      const inside = run.filter((h) => h.t < end);
+      const care = (kind) => inside.some((h) => hazards(h)[kind] === 1);
+      found.push({
+        start, end, moonFree: needDarkMoon, hours: new Set(inside.map((h) => h.t)),
+        notes: [care("rain") && "rain possible", care("wind") && "gusty", care("fog") && "misty"].filter(Boolean),
+      });
+    }
     run = [];
   };
   for (const h of rows) {
@@ -203,7 +214,7 @@ function bestWindow(n, rows, needDarkMoon) {
     else { flush(); if (ok(h)) run.push(h); }
   }
   flush();
-  return best;
+  return found;
 }
 
 function buildNights(data, hours) {
@@ -216,7 +227,7 @@ function buildNights(data, hours) {
       const noon = midnight * 1000 + 12 * HOUR;
       const n = describeNight(noon, lat, lon);
       // Shared with the JSON feed: window, averages, dew, seeing, transparency.
-      const sum = summarizeNight(n, hours);
+      const sum = summarizeNight(n, hours, now);
       const { inWin, window: win, expected } = sum;
       const modelAvgs = {};
       for (const m of MODELS) {
@@ -224,8 +235,11 @@ function buildNights(data, hours) {
         if (v.length >= Math.max(1, inWin.length * 0.6)) modelAvgs[m.name] = avg(v);
       }
       const nightHours = n.night ? hours.filter((h) => h.t >= n.night.start - HOUR && h.t <= n.night.end + HOUR) : [];
-      const moonFree = bestWindow(n, nightHours, true);
-      const moonlit = moonFree ? null : bestWindow(n, nightHours, false);
+      const moonFree = goodWindows(n, nightHours, true);
+      const allWindows = moonFree.length ? moonFree : goodWindows(n, nightHours, false);
+      // Tonight, a stretch that has already ended is no use any more.
+      const windows = allWindows.filter((w) => w.end > now);
+      const length = (w) => w.end - w.start;
       const moonUpDarkMs = n.dark
         ? n.moonUp.reduce((s, r) => s + Math.max(0, Math.min(r.end, n.dark.end) - Math.max(r.start, n.dark.start)), 0)
         : 0;
@@ -237,7 +251,9 @@ function buildNights(data, hours) {
         moonDarkShare: n.dark ? moonUpDarkMs / (n.dark.end - n.dark.start) : 0,
         modelAvgs,
         conf: confidence(modelAvgs),
-        best: moonFree ? { ...moonFree, moonFree: true } : moonlit ? { ...moonlit, moonFree: false } : null,
+        windows,
+        windowsOver: allWindows.length > 0 && !windows.length,
+        best: windows.reduce((a, w) => (!a || length(w) > length(a) ? w : a), null),
       };
     })
     // Drop nights that are already over (past_days=1 lets us keep a night in progress).
@@ -274,8 +290,10 @@ function renderHero() {
   const { data, place, nights } = state;
   const cloud = cloudNow(state.models, Date.now(), data.current?.cloud_cover ?? null);
   const pct = cloud.pct;
-  const v = verdictNow(cloud);
+  const wx = hazardsNow(state.hours, Date.now(), fmtTime);
+  const v = shootVerdict(verdictNow(cloud), wx);
   renderSky(cloud);
+  $("#hero-wx").innerHTML = nowWeather(wx);
   const hero = $("#hero");
   hero.dataset.status = v.key;
   $("#hero-value").textContent = pct == null ? "—" : Math.round(pct);
@@ -296,12 +314,18 @@ function renderHero() {
   const tonight = $("#tonight");
   if (!t) { tonight.hidden = true; return; }
   tonight.hidden = false;
-  const tv = verdict(t.avg);
+  const tv = shootVerdict(verdict(t.avg), t.haz);
   const label = t.night && t.night.start <= Date.now() ? "Tonight (in progress)" : "Tonight";
   tonight.innerHTML = `
     <div class="stat"><span class="stat-k">${label}</span>
       <span class="stat-v"><span class="chip" data-status="${tv.key}"><span aria-hidden="true">${tv.icon}</span> ${t.avg == null ? "—" : Math.round(t.avg) + "%"}</span></span>
-      <span class="stat-s">⏱ ${esc(bestText(t, true))}${t.conf ? ` · <span class="conf" data-status="${t.conf.key}">${esc(t.conf.label.toLowerCase())}</span>` : ""}</span></div>
+      <span class="stat-s">⏱ ${esc(noWindowText(t, true) || windowsShort(t).join(" · "))}${t.conf ? ` · <span class="conf" data-status="${t.conf.key}">${esc(t.conf.label.toLowerCase())}</span>` : ""}</span></div>
+    <div class="stat"><span class="stat-k">Rain tonight</span>
+      <span class="stat-v" data-status="${hazKey("rain", t.haz)}">${rainIcon(t.haz.rain)} ${esc(rainShort(t.haz.rain))}</span>
+      <span class="stat-s">${esc(rainNote(t.haz.rain))}</span></div>
+    <div class="stat"><span class="stat-k">Wind tonight</span>
+      <span class="stat-v" data-status="${hazKey("wind", t.haz)}">💨 ${t.maxWind == null ? "—" : `${Math.round(t.maxWind)} km/h`}</span>
+      <span class="stat-s">${esc(windNote(t.haz.wind))}${t.haz.fog.grade ? ` · 🌁 ${esc(fogNote(t.haz.fog))}` : ""}</span></div>
     <div class="stat"><span class="stat-k">Astro dark</span>
       <span class="stat-v">${t.dark ? range(t.dark) : "none"}</span>
       <span class="stat-s">sunset ${t.night ? fmtTime(t.night.start) : "—"} · sunrise ${t.night ? fmtTime(t.night.end) : "—"}</span></div>
@@ -312,14 +336,67 @@ function renderHero() {
   renderBortle();
 }
 
-function bestText(n, short = false) {
+/* ---------- rain, wind and fog wording ---------- */
+
+const GRADE_KEY = ["good", "warning", "serious", "critical"];
+const hazKey = (kind, haz) => (haz[kind].grade == null ? "none" : GRADE_KEY[haz[kind].grade]);
+
+/** "01:00–03:00", or "on and off 22:00–04:00" when the hours have gaps. */
+function spanText(hours) {
+  if (!hours.length) return "";
+  const gaps = hours.some((t, i) => i && t - hours[i - 1] > HOUR);
+  return `${gaps ? "on and off " : ""}${fmtTime(hours[0])}–${fmtTime(hours.at(-1) + HOUR)}`;
+}
+const rainIcon = (r) => (r.grade ? { rain: "🌧", snow: "🌨", thunderstorm: "⛈" }[r.word] : "🌂");
+const rainShort = (r) => (r.grade == null ? "No data" : r.grade === 0 ? "No rain" : `${Math.round(r.risk)}%`);
+const rainNote = (r) => r.grade == null ? "rain forecast unavailable"
+  : r.grade === 0 ? (r.risk >= 1 ? `chance ${Math.round(r.risk)}% at most` : "none forecast in the dark hours")
+  : `${r.word} ${r.grade === 1 ? "possible" : "likely"} ${spanText(r.hours)}`;
+const windNote = (w) => w.grade == null ? "strongest gust" : w.grade === 0 ? "strongest gust, calm enough"
+  : `${w.grade === 1 ? "gusty" : "too windy"} ${spanText(w.hours)}`;
+const fogNote = (f) => `${f.grade === 1 ? "mist" : "fog"} ${spanText(f.hours)}`;
+
+/** The line under the big number: rain or not, wind, and fog if there is any. */
+function nowWeather({ row, rain, wind, fog }) {
+  if (!row) return "";
+  const l = hazards(row);
+  const item = (lvl, text) => `<span data-level="${lvl ?? 0}">${text}</span>`;
+  const r = row.rain;
+  return [
+    !r ? "" : l.rain === 0 && !rain.from
+      ? item(0, "🌂 No rain")
+      : item(l.rain || 1, rain.from && l.rain === 0
+        ? `🌂 Dry now, ${esc(rain.text)}`
+        : `${rainIcon({ grade: 1, word: r.word })} ${cap(r.word)} ${Math.round(r.risk)}%`),
+    row.wind == null ? "" : item(l.wind || (wind.from ? 1 : 0), `💨 ${Math.round(row.wind)} km/h${row.gust != null ? `, gusts ${Math.round(row.gust)}` : ""}${wind.from ? `, ${esc(wind.text)}` : ""}`),
+    fog.from ? item(1, `🌁 ${esc(cap(fog.text))}`) : l.fog ? item(l.fog, l.fog === 2 ? "🌁 Fog" : "🌁 Mist") : "",
+  ].filter(Boolean).join("");
+}
+const cap = (s) => s[0].toUpperCase() + s.slice(1);
+
+/** Why a night has no good window, or "" when it has one. */
+function noWindowText(n, short = false) {
   if (!n.dark) return short ? "no astro dark" : "No astronomical darkness tonight";
-  if (!n.best) return short ? "no clear dark window" : "No clear stretch during darkness";
-  const r = `${fmtTime(n.best.start)}–${fmtTime(n.best.end)}`;
-  if (short) return n.best.moonFree ? `best ${r}` : `clear ${r} (moon up)`;
-  return n.best.moonFree
-    ? `${r}: clear, dark${n.moon.fraction > DIM_MOON ? ", moon down" : ""}`
-    : `${r}: clear and dark, but the moon is up`;
+  if (n.best) return "";
+  if (n.windowsOver) return short ? "clear stretch is over" : "The clear stretch is over";
+  return short ? "no clear dark window" : "No clear stretch during darkness";
+}
+
+const windowSpan = (w) => `${fmtTime(w.start)}–${fmtTime(w.end)}`;
+const windowNotes = (n, w) => [
+  n.windows.length > 1 && w === n.best && "longest", !w.moonFree && "moon up", ...w.notes].filter(Boolean);
+
+/** Each window as short text, such as "19:15–22:30 (gusty)". */
+function windowsShort(n) {
+  return n.windows.map((w) => {
+    const notes = windowNotes(n, w);
+    return windowSpan(w) + (notes.length ? ` (${notes.join(", ")})` : "");
+  });
+}
+
+function windowLength(w) {
+  const min = Math.round((w.end - w.start) / 60000);
+  return `${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ""}`;
 }
 
 function confText(c) {
@@ -342,14 +419,13 @@ function renderDays() {
   const list = $("#days");
   list.innerHTML = state.nights
     .map((n, i) => {
-      const v = verdict(n.avg);
+      const v = shootVerdict(verdict(n.avg), n.haz);
       const isToday = i === 0;
       const weekday = isToday ? "Tonight" : fmtDay(n.noon, { weekday: "short" });
       const date = fmtDay(n.noon, { day: "numeric", month: "short" });
       const pct = n.avg == null ? "—" : `${Math.round(n.avg)}<small>%</small>`;
       const flags = [
         n.dewRisk ? `<span title="High dew risk — bring a dew heater">💧</span>` : "",
-        n.maxWind >= 30 ? `<span title="Gusty: up to ${Math.round(n.maxWind)} km/h">💨</span>` : "",
         n.moon.fraction > 0.5 && n.moonDarkShare > 0.5 ? `<span title="Bright moon up for most of the dark hours">🌝</span>` : "",
         n.transp && n.transp.level >= 2 ? `<span title="Transparency: ${n.transp.label.toLowerCase()} (aerosol depth ${n.transp.aod.toFixed(2)}${n.transp.dusty ? ", Saharan dust" : ""})">🌫️</span>` : "",
         n.seeing?.level >= 4 ? `<span title="Terrible seeing likely: ${n.seeing.arcsec != null ? `≈${n.seeing.arcsec.toFixed(1)}″` : ""}${n.jetMax != null ? `, jet stream up to ${Math.round(n.jetMax / KMH_PER_KT)} kt` : ""}">🌀</span>` : "",
@@ -363,7 +439,10 @@ function renderDays() {
           <span class="day-pct">${pct}</span>
           <span class="meter" aria-hidden="true">${n.conf ? `<span class="m-range" style="left:${n.conf.lo}%;width:${Math.max(2, n.conf.hi - n.conf.lo)}%"></span>` : ""}<span class="m-fill" style="width:${n.avg ?? 0}%"></span></span>
           ${n.conf ? `<span class="day-conf" data-status="${n.conf.key}" title="${esc(Object.entries(n.modelAvgs).map(([k, v]) => `${k} ${Math.round(v)}%`).join(" · "))}"><span class="dot" aria-hidden="true"></span>${esc(n.conf.label)}</span>` : ""}
-          <span class="day-best${n.best ? "" : " none"}">⏱ ${esc(bestText(n, true))}</span>
+          ${(n.best ? windowsShort(n) : [noWindowText(n, true)]).map((w) => `<span class="day-best${n.best ? "" : " none"}">⏱ ${esc(w)}</span>`).join("")}
+          <span class="day-wx" data-status="${hazKey("rain", n.haz)}" title="${esc(cap(rainNote(n.haz.rain)))}">${rainIcon(n.haz.rain)} ${n.haz.rain.grade ? esc(`${Math.round(n.haz.rain.risk)}% ${spanText(n.haz.rain.hours)}`) : esc(rainShort(n.haz.rain))}</span>
+          <span class="day-wx" data-status="${hazKey("wind", n.haz)}" title="${esc(cap(windNote(n.haz.wind)))}">💨 ${n.maxWind == null ? "—" : `${Math.round(n.maxWind)} km/h`}</span>
+          ${n.haz.fog.grade ? `<span class="day-wx" data-status="${hazKey("fog", n.haz)}">🌁 ${esc(fogNote(n.haz.fog))}</span>` : ""}
           <span class="day-moon" title="${n.moon.name}, ${Math.round(n.moon.fraction * 100)}% lit">${n.moon.icon} ${Math.round(n.moon.fraction * 100)}%</span>
           <span class="day-dark">${n.dark ? range(n.dark) : n.night ? "no astro dark" : "no night"}</span>
           <span class="day-flags">${flags}${n.partial ? `<span class="partial" title="Forecast doesn't cover the whole night yet">partial</span>` : ""}</span>
@@ -387,13 +466,18 @@ function renderDetail() {
     ? `Sunset ${fmtTime(n.night.start)} · astro dark ${n.dark ? range(n.dark) : "never reached"} · sunrise ${fmtTime(n.night.end)}`
     : "The sun doesn’t set on this day.";
 
-  const v = verdict(n.avg);
+  const v = shootVerdict(verdict(n.avg), n.haz);
   const fact = (icon, label, value, note = "", status = "") =>
     `<div class="fact"${status ? ` data-status="${status}"` : ""}><dt><span aria-hidden="true">${icon}</span> ${label}</dt><dd>${value}${note ? `<small>${note}</small>` : ""}</dd></div>`;
   $("#detail-summary").innerHTML = n.avg == null ? "" : `
     <span class="chip" data-status="${v.key}"><span aria-hidden="true">${v.icon}</span> ${Math.round(n.avg)}% avg · ${esc(v.label)}</span>
     <dl class="facts">
-      ${fact("⏱", "Best window", esc(bestText(n)), n.best || !n.dark ? "" : `needs ≥ 1 h under ${CLEAR_MAX}% cloud`, n.best ? (n.best.moonFree ? "good" : "warning") : "critical")}
+      ${fact("⏱", n.windows.length > 1 ? "Good windows" : "Good window",
+        n.best ? n.windows.map((w) => `<span class="win">${windowSpan(w)} <small>${esc([windowLength(w), ...windowNotes(n, w)].join(" · "))}</small></span>`).join("") : esc(noWindowText(n)),
+        n.best || n.windowsOver || !n.dark ? "" : `needs ≥ 1 h under ${CLEAR_MAX}% cloud without rain, strong wind or fog`, n.best ? (n.best.moonFree ? "good" : "warning") : "critical")}
+      ${fact(rainIcon(n.haz.rain), "Rain", esc(rainShort(n.haz.rain)), esc(rainNote(n.haz.rain)), hazKey("rain", n.haz))}
+      ${fact("💨", "Wind", n.maxWind == null ? "—" : `gusts to ${Math.round(n.maxWind)} km/h`, esc(n.haz.wind.grade ? windNote(n.haz.wind) : `stops a shoot from ${LIMITS.gustKmh[1]} km/h gusts`), hazKey("wind", n.haz))}
+      ${fact("🌁", "Fog", n.haz.fog.grade == null ? "No data" : n.haz.fog.grade ? esc(cap(fogNote(n.haz.fog))) : "None expected", "", hazKey("fog", n.haz))}
       ${fact("🎲", "Forecast confidence", n.conf ? esc(confText(n.conf)) : "Only one model available",
         n.conf ? Object.entries(n.modelAvgs).map(([k, val]) => `${esc(k)} ${Math.round(val)}%`).join(" · ") : "", n.conf?.key)}
       ${fact("👁", "Seeing (est.)",
@@ -425,7 +509,7 @@ function renderDetail() {
 
   $("#hours").innerHTML = `
     <div class="hours-head" aria-hidden="true">
-      <span>Time</span><span>Total cloud</span><span>Layers</span><span>Moon</span><span>Dew</span><span>Wind</span><span>Seeing · transp.</span>
+      <span>Time</span><span>Total cloud</span><span>Layers</span><span>Rain</span><span>Moon</span><span>Dew</span><span>Wind</span><span>Seeing · transp.</span>
     </div>
     <ol class="hours-list">
     ${rows
@@ -436,13 +520,16 @@ function renderDetail() {
         const malt = moonAltitude(h.t, lat, lon);
         const spread = h.temp - h.dew;
         const dewWarn = dewWarning(h);
-        const inBest = n.best && h.t >= n.best.start - HOUR / 2 && h.t < n.best.end;
+        const hz = hazards(h);
+        const win = n.windows.find((w) => w.hours.has(h.t));
         const sv = seeingEstimate(h.arcsec, h.jet);
         const tv = transparency(h.aod, h.dust);
         const modelTip = h.modelMin != null ? `; models ${Object.entries(h.models).filter(([, x]) => x != null).map(([k, x]) => `${k} ${x}%`).join(", ")}` : "";
         const tip = `${fmtTime(h.t)} — total ${h.cloud}% (low ${h.low}%, mid ${h.mid}%, high ${h.high}%)${modelTip}, ` +
           `${h.temp.toFixed(1)}°C, dew point ${h.dew.toFixed(1)}°C, RH ${h.rh}%, wind ${Math.round(h.wind)} km/h` +
           (h.gust != null ? `, gusts ${Math.round(h.gust)} km/h` : "") +
+          (h.rain ? `, rain chance ${Math.round(h.rain.risk)}%${h.rain.models ? ` (${h.rain.wet} of ${h.rain.models} models wet)` : ""}` : "") +
+          (h.vis != null ? `, visibility ${(h.vis / 1000).toFixed(1)} km` : "") +
           `, moon ${malt > 0 ? `up (${Math.round(malt)}°)` : "down"}` +
           (h.arcsec != null ? `, estimated seeing ${h.arcsec.toFixed(1)}″` : "") +
           (h.jet != null ? `, jet stream ${Math.round(h.jet / KMH_PER_KT)} kt (${Math.round(h.jet)} km/h)` : "") +
@@ -450,8 +537,8 @@ function renderDetail() {
           (h.aod != null ? `, aerosol depth ${h.aod.toFixed(2)}` : "") +
           (h.dust ? `, dust ${Math.round(h.dust)} µg/m³` : "");
         return `
-        <li class="hour${inBest ? " best" : ""}" data-phase="${phase}" title="${esc(tip)}">
-          <span class="h-time">${fmtHour(h.t)}<small>${inBest ? "⏱ best" : phase === "dark" ? "dark" : phase === "twilight" ? "twilight" : "sun up"}</small></span>
+        <li class="hour${win ? " best" : ""}" data-phase="${phase}" title="${esc(tip)}">
+          <span class="h-time">${fmtHour(h.t)}<small>${win ? (win === n.best && n.windows.length > 1 ? "⏱ longest" : "⏱ good") : phase === "dark" ? "dark" : phase === "twilight" ? "twilight" : "sun up"}</small></span>
           <span class="h-total">
             <span class="h-pct" data-status="${hv.key}"><span class="dot" aria-hidden="true"></span>${h.cloud}%</span>
             <span class="bar total">${h.modelMin != null ? `<span class="b-range" style="left:${h.modelMin}%;width:${Math.max(1.5, h.modelMax - h.modelMin)}%"></span>` : ""}<span class="b-fill" style="width:${Math.max(0, Math.min(100, h.cloud))}%"></span></span>
@@ -462,10 +549,12 @@ function renderDetail() {
             <span class="layer"><abbr title="Mid cloud (~2–6 km)">M</abbr>${bar(h.mid, "mid")}<em>${h.mid}</em></span>
             <span class="layer"><abbr title="High cloud (above ~6 km, often thin cirrus)">H</abbr>${bar(h.high, "high")}<em>${h.high}</em></span>
           </span>
+          <span class="h-rain" data-level="${hz.rain ?? 0}">${!h.rain ? `<span class="muted">—</span>` : `${hz.rain ? `${rainIcon({ grade: 1, word: h.rain.word })} ` : ""}${Math.round(h.rain.risk)}%<small>${h.rain.mm >= 0.1 ? `to ${h.rain.mm.toFixed(1)} mm` : "dry"}</small>`}</span>
           <span class="h-moon">${malt > 0 ? `${n.moon.icon} ${Math.round(malt)}°` : `<span class="muted">down</span>`}</span>
           <span class="h-dew ${dewWarn ? "warn" : ""}">${dewWarn ? "💧 " : ""}${h.rh}%<small>Δ${spread.toFixed(1)}°</small></span>
-          <span class="h-wind">${Math.round(h.wind)}<small>km/h${h.gust != null ? ` · g${Math.round(h.gust)}` : ""}</small></span>
+          <span class="h-wind" data-level="${hz.wind ?? 0}">${Math.round(h.wind)}<small>km/h${h.gust != null ? ` · g${Math.round(h.gust)}` : ""}</small></span>
           <span class="h-sky">
+            ${hz.fog ? `<span data-status="${hz.fog === 2 ? "critical" : "warning"}"><span class="dot" aria-hidden="true"></span>${hz.fog === 2 ? "Fog" : "Mist"}${h.vis != null ? `<small>sees ${(h.vis / 1000).toFixed(1)} km</small>` : ""}</span>` : ""}
             ${sv ? `<span data-status="${sv.key}"><span class="dot" aria-hidden="true"></span>${sv.label}${h.arcsec != null ? ` <b class="arcsec">≈${h.arcsec.toFixed(1)}″</b>` : ""}<small>jet ${Math.round(h.jet / KMH_PER_KT)} kt</small></span>` : ""}
             ${tv ? `<span data-status="${tv.key}"><span class="dot" aria-hidden="true"></span>${tv.label}<small>AOD ${h.aod.toFixed(2)}</small></span>` : `<span class="muted small">no haze data</span>`}
           </span>
